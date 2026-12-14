@@ -16,7 +16,7 @@ from pydantic_core import PydanticCustomError
 
 from .models import MAX_BINDERS, MAX_PAGE, MAX_SONG_NUMBER
 from .security import PASSWORD_MAX, PASSWORD_MIN
-from .text import clean_line, clean_text, nfc
+from .text import clean_line, clean_lyrics, clean_text, nfc
 
 MAX_IMAGES_PER_SONG = 40
 SORT_OPTIONS = (
@@ -249,6 +249,7 @@ class SongListItem(ApiModel):
     updated_at: datetime
     has_pdf: bool
     image_count: int
+    has_lyrics: bool = False
 
 
 class SongPage(ApiModel):
@@ -275,6 +276,60 @@ class CategoryRef(ApiModel):
     binder_count: int
 
 
+# --- Presentation lyrics (docs/PRESENTATIONS.md) ------------------------------------------
+
+
+class LyricsBlock(ApiModel):
+    """A verse or the chorus: its label ("1", "ĐK") and the text of each of its slides."""
+
+    id: str
+    label: str
+    slides: list[str]
+
+
+class SongLyrics(ApiModel):
+    verses: list[LyricsBlock]
+    chorus: LyricsBlock | None
+
+
+class LyricsBlockInput(ApiModel):
+    # Loose on purpose: services/lyrics.py checks the content and reports errors per slide.
+    id: str = Field(default="", max_length=40)
+    label: str = Field(default="", max_length=200)
+    slides: list[str] = Field(default_factory=list, max_length=200)
+
+
+class SongLyricsInput(ApiModel):
+    verses: list[LyricsBlockInput] = Field(default_factory=list, max_length=200)
+    chorus: LyricsBlockInput | None = None
+
+
+class LyricsInput(ApiModel):
+    lyrics: SongLyricsInput
+    presentation_sequence: list[Annotated[str, Field(max_length=40)]] = Field(default_factory=list, max_length=500)
+
+
+class LyricsFitInput(LyricsInput):
+    # The song's title as typed in the form: the first slide shows it in the section heading.
+    title: str = Field(default="", max_length=200)
+
+
+class SlideFitOut(ApiModel):
+    block_id: str
+    index: int
+    # Font size in points; parts > 1 means the slide will be split into that many slides.
+    size: float
+    parts: int
+
+
+class LyricsFit(ApiModel):
+    """How each slide will come out in the weekly decks, measured with the generator's own layout."""
+
+    preferred_size: float
+    minimum_size: float
+    slides: list[SlideFitOut]
+
+
 class SongDetail(ApiModel):
     id: int
     song_number: int | None
@@ -292,6 +347,9 @@ class SongDetail(ApiModel):
     category: CategoryRef
     pdf: AttachmentOut | None
     images: list[AttachmentOut]
+    has_lyrics: bool = False
+    lyrics: SongLyrics | None = None
+    presentation_sequence: list[str] | None = None
 
 
 class LocationCheck(ApiModel):
@@ -325,6 +383,153 @@ class FileChanges(ApiModel):
     remove_image_ids: list[int] = Field(default_factory=list, max_length=500)
     # null: unchanged; {"remove": true}; or {"uploadId": 12} to add or replace the PDF.
     pdf: PdfChange | None = None
+
+
+# --- Weekly PowerPoint decks (docs/PRESENTATIONS.md) ------------------------------------
+
+PresentationTypeName = Literal["THU_NAM", "CN"]
+MAX_WEEKLY_TEXT = 3000
+MAX_WEEKLY_LINES = 40
+
+
+def _weekly_text(value: Any) -> str:
+    """Đáp ca and Alleluia as typed for the week: line breaks kept, spaces cleaned."""
+    if value is None:
+        return ""
+    if not isinstance(value, str):
+        raise _error("errors.invalidInput")
+    value = clean_lyrics(value)
+    if len(value) > MAX_WEEKLY_TEXT or value.count("\n") >= MAX_WEEKLY_LINES:
+        raise _error("errors.tooLong")
+    return value
+
+
+SongSlot = Annotated[int | None, _whole_number(1, 2**62, "errors.invalidInput", optional=True)]
+WeeklyText = Annotated[str, BeforeValidator(_weekly_text)]
+
+
+class WeeklyInput(InputModel):
+    """One week's input, in the order of the Mass. Songs are ids; nothing about the week is asked."""
+
+    nhap_le: SongSlot = None
+    dap_ca_title: Annotated[str | None, _line(200)] = None
+    dap_ca_text: WeeklyText = ""
+    alleluia_text: WeeklyText = ""
+    dang_le: SongSlot = None
+    hiep_le: SongSlot = None
+    ket_le: SongSlot = None
+
+
+class GenerateInput(WeeklyInput):
+    """The week's input (flat, so each mistake is reported on its own field), plus which decks to build."""
+
+    # Empty for a new week; the id of a saved week to update it and generate again.
+    presentation_id: int | None = None
+    types: list[PresentationTypeName] = Field(min_length=1, max_length=2)
+
+
+class SongRef(ApiModel):
+    id: int
+    title: str
+    location: str
+    composer: str | None
+    has_lyrics: bool
+
+
+class PresentationWarning(ApiModel):
+    key: str
+    params: dict[str, Any] = Field(default_factory=dict)
+
+
+class GenerationOut(ApiModel):
+    id: int
+    presentation_id: int
+    batch: str
+    presentation_type: PresentationTypeName
+    template_version: str
+    revision: int
+    status: Literal["succeeded", "failed"]
+    file_name: str
+    size_bytes: int | None
+    slide_count: int | None
+    warnings: list[PresentationWarning]
+    error_message: str | None
+    created_at: datetime
+    created_by_name: str | None
+    # Built from the week's input as it is now (not from an earlier version of it).
+    current: bool
+
+
+class WeeklyPresentationOut(ApiModel):
+    id: int
+    revision: int
+    nhap_le: SongRef | None
+    dap_ca_title: str
+    dap_ca_text: str
+    alleluia_text: str
+    dang_le: SongRef | None
+    hiep_le: SongRef | None
+    ket_le: SongRef | None
+    created_at: datetime
+    updated_at: datetime
+    created_by_name: str | None
+    updated_by_name: str | None
+    # Newest first.
+    generations: list[GenerationOut]
+
+
+class GenerationBatch(ApiModel):
+    """The files of one click ("Tạo slide thứ 5", "Tạo slide CN" or "Tạo cả 2")."""
+
+    batch: str
+    presentation_id: int
+    created_at: datetime
+    created_by_name: str | None
+    # What the files were built from: {"songs": {"nhapLe": {"id", "title", "location"}, ...},
+    # "dapCaTitle", "dapCaText", "alleluiaText"}.
+    inputs: dict[str, Any]
+    generations: list[GenerationOut]
+
+
+class GenerationHistory(ApiModel):
+    items: list[GenerationBatch]
+    total: int
+    page: int
+    page_size: int
+
+
+class ImportSourceSlide(ApiModel):
+    """A slide of the imported file, as read, and where it went."""
+
+    number: int
+    text: str
+    label: str | None
+    role: Literal["lyrics", "title"]
+    block_id: str | None
+
+
+class ImportSegment(ApiModel):
+    """One song found in the file (a weekly deck has several)."""
+
+    index: int
+    section: str | None
+    title: str | None
+    first_slide: int
+    last_slide: int
+    lyrics: SongLyrics
+    presentation_sequence: list[str]
+    slides: list[ImportSourceSlide]
+    warnings: list[PresentationWarning]
+
+
+class PresentationImport(ApiModel):
+    """A proposal read from an old PowerPoint file. Nothing is saved until the admin saves the editor."""
+
+    file_name: str
+    slide_count: int
+    segments: list[ImportSegment]
+    suggested_segment: int
+    warnings: list[PresentationWarning]
 
 
 # --- History, statistics, users -------------------------------------------------------

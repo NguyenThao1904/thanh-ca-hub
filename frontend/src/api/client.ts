@@ -38,17 +38,20 @@ export function sessionExpired() {
 
 type RequestOptions = { method?: "GET" | "POST" | "PUT" | "PATCH" | "DELETE"; body?: unknown; signal?: AbortSignal };
 
+/** A JSON request, or a multipart form when the body is FormData (file uploads). */
 export async function api<T>(path: string, { method = "GET", body, signal }: RequestOptions = {}): Promise<T> {
   const headers: Record<string, string> = { Accept: "application/json" };
+  const isForm = body instanceof FormData;
   if (method !== "GET") Object.assign(headers, CSRF_HEADER);
-  if (body !== undefined) headers["Content-Type"] = "application/json";
+  // The browser sets the multipart Content-Type (with its boundary) itself.
+  if (body !== undefined && !isForm) headers["Content-Type"] = "application/json";
 
   let response: Response;
   try {
     response = await fetch(`/api${path}`, {
       method,
       headers,
-      body: body === undefined ? undefined : JSON.stringify(body),
+      body: body === undefined ? undefined : isForm ? body : JSON.stringify(body),
       credentials: "same-origin",
       signal,
     });

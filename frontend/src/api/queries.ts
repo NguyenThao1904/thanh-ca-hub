@@ -5,12 +5,14 @@ import type {
   AuditEntry,
   AuditPage,
   Category,
+  GenerationHistory,
   LibraryStats,
   ManagedUser,
   SessionData,
   SongDetail,
   SongPage,
   SongSearch,
+  WeeklyPresentation,
 } from "./types";
 
 export const keys = {
@@ -22,6 +24,8 @@ export const keys = {
   stats: ["stats"] as const,
   users: ["users"] as const,
   activity: (page: number) => ["activity", page] as const,
+  presentation: (id: number) => ["presentation", id] as const,
+  presentationHistory: (page: number) => ["presentation-history", page] as const,
 };
 
 export function useSession() {
@@ -73,6 +77,19 @@ export function useSong(id: number | null) {
   });
 }
 
+/**
+ * A song chosen in the weekly form. Reloaded whenever the window gets focus again, so that
+ * lyrics added in another tab ("Nhập dữ liệu PowerPoint") show at once when the admin comes back.
+ */
+export function useChosenSong(id: number | null) {
+  return useQuery({
+    queryKey: keys.song(id ?? 0),
+    queryFn: () => api<SongDetail>(`/songs/${id}`),
+    enabled: id != null,
+    refetchOnWindowFocus: "always",
+  });
+}
+
 export function useSongHistory(id: number, enabled: boolean) {
   return useQuery({ queryKey: keys.history(id), queryFn: () => api<AuditEntry[]>(`/songs/${id}/history`), enabled });
 }
@@ -89,6 +106,22 @@ export function useActivity(page: number) {
   return useQuery({
     queryKey: keys.activity(page),
     queryFn: () => api<AuditPage>(`/activity${query({ page: page > 1 ? page : null })}`),
+    placeholderData: keepPreviousData,
+  });
+}
+
+export function usePresentation(id: number | null) {
+  return useQuery({
+    queryKey: keys.presentation(id ?? 0),
+    queryFn: () => api<WeeklyPresentation>(`/presentations/${id}`),
+    enabled: id != null,
+  });
+}
+
+export function usePresentationHistory(page: number) {
+  return useQuery({
+    queryKey: keys.presentationHistory(page),
+    queryFn: () => api<GenerationHistory>(`/presentations/history${query({ page: page > 1 ? page : null })}`),
     placeholderData: keepPreviousData,
   });
 }

@@ -25,13 +25,14 @@ from ..schemas import (
     FileChanges,
     LibraryStats,
     LocationCheck,
+    LyricsInput,
     SongDetail,
     SongInput,
     SongPage,
     SortOption,
     UploadOut,
 )
-from ..services import export, library, songs
+from ..services import export, library, lyrics, songs
 from ..services.search import MAX_QUERY_LENGTH, search_songs
 
 logger = logging.getLogger(__name__)
@@ -113,6 +114,17 @@ def save_song_files(
     song_id: int, body: FileChanges, admin: AdminUser, db: DbSession, storage: StorageDep
 ) -> SongDetail:
     return songs.song_detail(songs.apply_file_changes(db, storage, admin, song_id, body))
+
+
+@router.put("/songs/{song_id}/lyrics", response_model=SongDetail)
+def save_song_lyrics(song_id: int, body: LyricsInput, admin: AdminUser, db: DbSession) -> SongDetail:
+    """Replaces the song's presentation lyrics (verses, chorus) and the order they are sung in."""
+    return songs.song_detail(lyrics.save_lyrics(db, admin, song_id, body))
+
+
+@router.delete("/songs/{song_id}/lyrics", response_model=SongDetail)
+def clear_song_lyrics(song_id: int, admin: AdminUser, db: DbSession) -> SongDetail:
+    return songs.song_detail(lyrics.clear_lyrics(db, admin, song_id))
 
 
 @router.get("/songs/{song_id}/history", response_model=list[AuditEntry])

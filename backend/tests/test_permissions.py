@@ -12,6 +12,10 @@ ADMIN_READ_ENDPOINTS = [
     "/api/activity",
     "/api/songs/1/history",
     "/api/songs/location-check?categoryId=1&binderNumber=1",
+    "/api/presentations/history",
+    "/api/presentations/1",
+    "/api/presentations/1/files/1",
+    "/api/presentations/1/download",
 ]
 
 
@@ -49,6 +53,17 @@ def test_members_cannot_change_anything(app, member, sample_songs):
         member.post(
             "/api/users", json={"displayName": "X", "email": "x@x.test", "role": "admin", "password": "12345678"}
         ),
+        member.put(f"/api/songs/{song}/lyrics", json={"lyrics": {"verses": []}, "presentationSequence": []}),
+        member.delete(f"/api/songs/{song}/lyrics"),
+        member.post("/api/presentation-fit", json={"lyrics": {"verses": []}, "presentationSequence": []}),
+        member.post(
+            "/api/presentation-import",
+            files={
+                "file": ("a.pptx", b"PK", "application/vnd.openxmlformats-officedocument.presentationml.presentation")
+            },
+        ),
+        member.post("/api/presentations/generate", json={"types": ["THU_NAM"]}),
+        member.delete("/api/presentations/1"),
     ]
     assert [response.status_code for response in attempts] == [403] * len(attempts)
     assert member.get(f"/api/songs/{song}").json()["title"] == "Xin Dâng Lời Cảm Tạ"

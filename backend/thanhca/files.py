@@ -8,6 +8,7 @@ import unicodedata
 
 PDF_MIME_TYPE = "application/pdf"
 IMAGE_MIME_TYPES = ("image/jpeg", "image/png", "image/webp")
+PPTX_MIME_TYPE = "application/vnd.openxmlformats-officedocument.presentationml.presentation"
 EXTENSIONS = {"image/jpeg": "jpg", "image/png": "png", "image/webp": "webp", PDF_MIME_TYPE: "pdf"}
 
 # Phones downsize large photos before uploading; these limits leave plenty of room.
@@ -15,8 +16,12 @@ MAX_IMAGE_BYTES = 20 * 1024 * 1024
 MAX_PDF_BYTES = 25 * 1024 * 1024
 # Upper bound for a whole upload request (file plus form fields).
 MAX_UPLOAD_REQUEST_BYTES = MAX_PDF_BYTES + 1024 * 1024
+# Old PowerPoint files imported for their lyrics (read, never stored).
+MAX_IMPORT_BYTES = 40 * 1024 * 1024
+MAX_IMPORT_REQUEST_BYTES = MAX_IMPORT_BYTES + 1024 * 1024
 
-STORAGE_KEY = re.compile(r"songs/[0-9a-f]{32}\.(?:jpg|png|webp|pdf)")
+# Song files, and generated weekly decks.
+STORAGE_KEY = re.compile(r"songs/[0-9a-f]{32}\.(?:jpg|png|webp|pdf)|presentations/[0-9a-f]{32}\.pptx")
 
 
 def max_bytes(file_type: str) -> int:
@@ -39,6 +44,10 @@ def sniff_mime_type(head: bytes) -> str | None:
 
 def new_storage_key(mime_type: str) -> str:
     return f"songs/{secrets.token_hex(16)}.{EXTENSIONS[mime_type]}"
+
+
+def new_presentation_key() -> str:
+    return f"presentations/{secrets.token_hex(16)}.pptx"
 
 
 def clean_file_name(name: str | None, fallback: str) -> str:

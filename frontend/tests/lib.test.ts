@@ -127,15 +127,16 @@ describe("translations", () => {
     expect(createTranslator("vi")("library.empty.noResults", { query: "abc" })).toBe("Không tìm thấy bài hát nào cho 'abc'.");
   });
 
-  it("has a message for every error the Python API can return", () => {
+  it("has a message for every error and warning the Python API can return", () => {
     const backend = path.resolve(import.meta.dirname, "../../backend/thanhca");
     const files = readdirSync(backend, { recursive: true, encoding: "utf8" }).filter((file) => file.endsWith(".py"));
     const keys = new Set<string>();
     for (const file of files) {
       const source = readFileSync(path.join(backend, file), "utf8");
-      for (const match of source.matchAll(/"((?:errors|login)\.[A-Za-z]+)"/g)) keys.add(match[1]);
+      for (const match of source.matchAll(/"((?:errors|login|warnings)\.[A-Za-z]+)"/g)) keys.add(match[1]);
     }
-    expect(keys.size).toBeGreaterThan(25);
+    expect(keys.size).toBeGreaterThan(60);
+    expect(keys).toContain("warnings.slideSplit");
     for (const key of keys) expect(Object.keys(en), key).toContain(key);
   });
 });

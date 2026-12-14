@@ -23,6 +23,26 @@ def clean_text(value: str) -> str:
     return nfc(value).replace("\r\n", "\n").replace("\r", "\n").strip()
 
 
+_SPACES = re.compile(r"[ \t\u00a0\u2007\u202f]+")
+_INVISIBLE = re.compile(r"[\u200b-\u200d\u2060\ufeff]")
+# "Ð" (Icelandic eth) looks like "Đ" and appears in old slides ("ÐK:"); Vietnamese never uses it.
+_LOOKALIKES = str.maketrans({"\u00d0": "\u0110", "\u00f0": "\u0111", "\v": "\n", "\u2028": "\n", "\u2029": "\n"})
+
+
+def clean_lyrics(value: str) -> str:
+    """Text of a slide: NFC, single spaces, line breaks kept (one empty line at most), trimmed."""
+    text = _INVISIBLE.sub("", nfc(value).translate(_LOOKALIKES)).replace("\r\n", "\n").replace("\r", "\n")
+    lines = [_SPACES.sub(" ", line).strip() for line in text.split("\n")]
+    kept: list[str] = []
+    for line in lines:
+        if not line and (not kept or not kept[-1]):
+            continue
+        kept.append(line)
+    while kept and not kept[-1]:
+        kept.pop()
+    return "\n".join(kept)
+
+
 def fold(value: str | None) -> str:
     """Lower-case and accent-free: "Đức Mẹ" -> "duc me". Used for accent-insensitive search and sorting."""
     if not value:

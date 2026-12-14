@@ -4,13 +4,17 @@ import { toast } from "sonner";
 import { api, errorOf, query, type ActionError } from "@/api/client";
 import { useQueryClient } from "@tanstack/react-query";
 import { keys, useRefreshData } from "@/api/queries";
-import type { FileChanges, LocationCheck, SongDetail, SongInput } from "@/api/types";
+import type { FileChanges, LocationCheck, SongDetail, SongInput, SongLyrics } from "@/api/types";
+import { LyricsEditor } from "@/components/lyrics/lyrics-editor";
+import { PresentationStatus } from "@/components/lyrics/presentation-status";
 import { Button, buttonClasses } from "@/components/ui/button";
 import { Card, CardHeader } from "@/components/ui/card";
 import { Field, FormAlert, Input, Textarea } from "@/components/ui/field";
+import { LeaveDialog, useLeaveGuard } from "@/components/ui/leave-guard";
 import { checkFile, formatBytes, MAX_IMAGES_PER_SONG } from "@/lib/files";
 import { useI18n } from "@/lib/i18n/client";
 import { localeTag } from "@/lib/i18n/config";
+import { blocksOf, draftFrom, draftInput, draftSignature, isEmptyDraft, type LyricsDraft } from "@/lib/lyrics";
 import { prepareImage, UploadError, uploadFile } from "@/lib/upload";
 import { parseWholeNumber } from "@/lib/utils";
 import { FilesSection } from "./files-section";
@@ -24,6 +28,10 @@ type Props = {
   initial: FormValues;
   existingImages: { id: number; fileName: string }[];
   existingPdf: PdfState["existing"];
+  /** The song's saved presentation lyrics and singing order (null: none yet). */
+  existingLyrics: { lyrics: SongLyrics | null; sequence: string[] | null };
+  /** Opened from "Nhập dữ liệu PowerPoint": the focus goes to the import button. */
+  focusImport?: boolean;
 };
 
 type Phase = "editing" | "saving" | "uploading" | "upload-failed" | "done";
@@ -48,7 +56,9 @@ function toInput(values: FormValues): SongInput {
 let keyCounter = 0;
 const newKey = () => `new-${Date.now()}-${keyCounter++}`;
 
-export function SongForm({ songId, categories, initial, existingImages, existingPdf }: Props) {
+const EMPTY_LYRICS: LyricsDraft = { chorus: null, verses: [], sequence: [] };
+
+export function SongForm({ songId, categories, initial, existingImages, existingPdf, existingLyrics, focusImport }: Props) {
   const { t, locale } = useI18n();
   const navigate = useNavigate();
   const refreshData = useRefreshData();
@@ -76,6 +86,18 @@ export function SongForm({ songId, categories, initial, existingImages, existing
   const [pdf, setPdf] = useState<PdfState>({ existing: existingPdf, remove: false, replacement: null });
   const [fileMessages, setFileMessages] = useState<string[]>([]);
 
+  // Presentation lyrics: the draft in the editor, and what is saved (to tell whether it changed).
+  const [savedLyrics, setSavedLyrics] = useState(() =>
+    existingLyrics.lyrics ? draftFrom(existingLyrics.lyrics, existingLyrics.sequence) : EMPTY_LYRICS,
+  );
+  const [lyricsDraft, setLyricsDraft] = useState(savedLyrics);
+  const [lyricsErrors, setLyricsErrors] = useState<Record<string, string>>({});
+  const [lyricsErrorFocus, setLyricsErrorFocus] = useState(0);
+  const hasSavedLyrics = !isEmptyDraft(savedLyrics);
+  // A song without lyrics, whose draft has no text at all (e.g. "Gõ lời bài hát" by mistake), keeps having none.
+  const lyricsBlank = !blocksOf(lyricsDraft).some((block) => block.slides.some((slide) => slide.text.trim()));
+  const lyricsChanged = draftSignature(lyricsDraft) !== draftSignature(savedLyrics) && !(lyricsBlank && !hasSavedLyrics);
+
   const [phase, setPhase] = useState<Phase>("editing");
   const [uploads, setUploads] = useState<UploadItem[]>([]);
   // The song exists once it has been saved (always, when editing).
@@ -83,6 +105,30 @@ export function SongForm({ songId, categories, initial, existingImages, existing
   const [savedFields, setSavedFields] = useState(() => (isEdit ? JSON.stringify(toInput(initial)) : ""));
 
   const busy = phase === "saving" || phase === "uploading" || phase === "done";
+
+  // Anything not saved yet: ask before leaving the page.
+  const [initialFields] = useState(() => JSON.stringify(toInput(initial)));
+  const [initialImageKeys] = useState(() => existingImages.map((image) => `existing-${image.id}`).join());
+  const unsaved =
+    phase !== "done" &&
+    (JSON.stringify(toInput(values)) !== initialFields ||
+      images.map((image) => image.key).join() !== initialImageKeys ||
+      pdf.remove ||
+      pdf.replacement !== null ||
+      lyricsChanged);
+  const { blocker, allowLeave } = useLeaveGuard(unsaved);
+
+  // Opened with #lyrics (from the song page or the weekly PowerPoint): show the lyrics section.
+  useEffect(() => {
+    if (window.location.hash === "#lyrics") document.getElementById("lyrics")?.scrollIntoView({ block: "start" });
+  }, []);
+
+  useEffect(() => {
+    if (lyricsErrorFocus === 0) return;
+    const invalid = document.querySelector<HTMLElement>('#lyrics [aria-invalid="true"]');
+    if (invalid) invalid.focus();
+    else document.getElementById("lyrics")?.scrollIntoView({ block: "start" });
+  }, [lyricsErrorFocus]);
   const category = categories.find((option) => String(option.id) === values.categoryId) ?? null;
   const binderNumber = parseWholeNumber(values.binderNumber);
   const pageNumber = parseWholeNumber(values.pageNumber);
@@ -358,8 +404,34 @@ export function SongForm({ songId, categories, initial, existingImages, existing
     }
   }
 
+  /** Saves the presentation lyrics if they changed (an emptied editor deletes them). */
+  async function saveLyrics(targetSongId: number) {
+    if (!lyricsChanged) return true;
+    setPhase("saving");
+    const clearing = isEmptyDraft(lyricsDraft);
+    try {
+      latest.current = clearing
+        ? await api<SongDetail>(`/songs/${targetSongId}/lyrics`, { method: "DELETE" })
+        : await api<SongDetail>(`/songs/${targetSongId}/lyrics`, { method: "PUT", body: draftInput(lyricsDraft) });
+      setSavedLyrics(lyricsDraft);
+      return true;
+    } catch (error) {
+      const failure = errorOf(error);
+      setFormError(failure);
+      if (failure.fieldErrors) {
+        const translated: Record<string, string> = {};
+        for (const [field, key] of Object.entries(failure.fieldErrors)) translated[field] = t(key, failure.params);
+        setLyricsErrors(translated);
+        setLyricsErrorFocus((count) => count + 1);
+      }
+      setPhase("editing");
+      return false;
+    }
+  }
+
   function finish(targetSongId: number) {
     setPhase("done");
+    allowLeave();
     toast.success(isEdit ? t("form.saved") : t("form.created"));
     if (latest.current?.id === targetSongId) queryClient.setQueryData(keys.song(targetSongId), latest.current);
     void refreshData();
@@ -377,7 +449,7 @@ export function SongForm({ songId, categories, initial, existingImages, existing
         return;
       }
     }
-    if (await attachFiles(targetSongId, finished)) finish(targetSongId);
+    if ((await attachFiles(targetSongId, finished)) && (await saveLyrics(targetSongId))) finish(targetSongId);
   }
 
   async function onSubmit(event: FormEvent) {
@@ -385,6 +457,7 @@ export function SongForm({ songId, categories, initial, existingImages, existing
     if (busy) return;
     setFormError(null);
     setErrors({});
+    setLyricsErrors({});
 
     const input = toInput(values);
     let targetSongId = savedSongId;
@@ -412,7 +485,7 @@ export function SongForm({ songId, categories, initial, existingImages, existing
 
   async function continueWithoutFailed() {
     if (savedSongId == null) return;
-    if (await attachFiles(savedSongId, uploads)) finish(savedSongId);
+    if ((await attachFiles(savedSongId, uploads)) && (await saveLyrics(savedSongId))) finish(savedSongId);
   }
 
   const cancelHref = savedSongId != null ? `/songs/${savedSongId}` : "/songs";
@@ -523,6 +596,26 @@ export function SongForm({ songId, categories, initial, existingImages, existing
         </div>
       </Card>
 
+      <Card id="lyrics" className="scroll-mt-20">
+        <CardHeader
+          title={t("lyrics.title")}
+          actions={savedSongId != null ? <PresentationStatus hasLyrics={hasSavedLyrics} /> : null}
+        />
+        <div className="p-5">
+          <LyricsEditor
+            title={values.title}
+            draft={lyricsDraft}
+            onChange={setLyricsDraft}
+            errors={lyricsErrors}
+            onErrorsChange={setLyricsErrors}
+            disabled={busy}
+            hasSaved={hasSavedLyrics}
+            onUndoClear={() => setLyricsDraft(savedLyrics)}
+            focusImport={focusImport}
+          />
+        </div>
+      </Card>
+
       {uploads.length > 0 && (phase === "uploading" || phase === "upload-failed") ? (
         <UploadPanel
           uploads={uploads}
@@ -533,7 +626,8 @@ export function SongForm({ songId, categories, initial, existingImages, existing
         />
       ) : null}
 
-      <div className="sticky bottom-0 z-10 -mx-4 flex flex-col-reverse gap-2 border-t border-stone-200 bg-canvas/95 px-4 py-3 backdrop-blur sm:static sm:mx-0 sm:flex-row sm:justify-end sm:border-0 sm:bg-transparent sm:p-0">
+      {/* Kept in view: with presentation lyrics the form is long. */}
+      <div className="sticky bottom-0 z-10 -mx-4 flex flex-col-reverse gap-2 border-t border-stone-200 bg-canvas/95 px-4 py-3 backdrop-blur sm:-mx-6 sm:flex-row sm:justify-end sm:px-6 lg:-mx-8 lg:px-8">
         <Link
           to={cancelHref}
           className={buttonClasses({ variant: "secondary", size: "lg", className: busy ? "pointer-events-none opacity-55" : undefined })}
@@ -546,6 +640,8 @@ export function SongForm({ songId, categories, initial, existingImages, existing
           {busy ? t("form.saving") : t("form.save")}
         </Button>
       </div>
+
+      <LeaveDialog blocker={blocker} text={t("unsaved.songText")} />
     </form>
   );
 }

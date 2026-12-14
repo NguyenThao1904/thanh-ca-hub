@@ -169,6 +169,21 @@ export const router = createBrowserRouter([
                 ),
               },
               {
+                // "/presentations" is a new week, "/presentations/12" a saved one.
+                path: "presentations/:id?",
+                lazy: lazyPage(
+                  () => import("@/pages/PresentationsPage"),
+                  (module) =>
+                    function Presentations() {
+                      return (
+                        <AdminOnly>
+                          <module.PresentationsPage />
+                        </AdminOnly>
+                      );
+                    },
+                ),
+              },
+              {
                 path: "activity",
                 lazy: lazyPage(
                   () => import("@/pages/AdminPages"),

@@ -135,6 +135,7 @@ def search_songs(
             Song.updated_at,
             has_pdf.label("has_pdf"),
             image_count.label("image_count"),
+            Song.lyrics.is_not(None).label("has_lyrics"),
         )
         .join(Category, Song.category_id == Category.id)
         .where(*filters)
@@ -163,6 +164,7 @@ def search_songs(
             updated_at=row.updated_at,
             has_pdf=bool(row.has_pdf),
             image_count=int(row.image_count or 0),
+            has_lyrics=bool(row.has_lyrics),
         )
         for row in db.execute(statement)
     ]

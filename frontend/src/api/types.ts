@@ -48,6 +48,8 @@ export type SongListItem = {
   updatedAt: string;
   hasPdf: boolean;
   imageCount: number;
+  /** The song has presentation lyrics ("✓ Có dữ liệu trình chiếu"). */
+  hasLyrics: boolean;
 };
 
 export type SongPage = { items: SongListItem[]; total: number; page: number; pageSize: number };
@@ -88,6 +90,9 @@ export type SongDetail = {
   category: { id: number; name: string; code: string; binderCount: number };
   pdf: Attachment | null;
   images: Attachment[];
+  hasLyrics: boolean;
+  lyrics: SongLyrics | null;
+  presentationSequence: string[] | null;
 };
 
 export type SongInput = {
@@ -144,3 +149,125 @@ export type ManagedUser = {
   lastSignInAt: string | null;
   createdAt: string;
 };
+
+// --- Presentation lyrics (docs/PRESENTATIONS.md) ---------------------------------------------
+
+/** A verse or the chorus: its label ("1", "ĐK") and the text of each of its slides. */
+export type LyricsBlock = { id: string; label: string; slides: string[] };
+
+export type SongLyrics = { verses: LyricsBlock[]; chorus: LyricsBlock | null };
+
+export type LyricsInput = { lyrics: SongLyrics; presentationSequence: string[] };
+
+/** How one slide will come out in the weekly decks: its font size, and parts > 1 if it will be split. */
+export type SlideFit = { blockId: string; index: number; size: number; parts: number };
+
+export type LyricsFit = { preferredSize: number; minimumSize: number; slides: SlideFit[] };
+
+/** A warning with a translation key, e.g. {key: "warnings.slideSplit", params: {count: 2}}. */
+export type PresentationWarning = { key: string; params: Record<string, string | number> };
+
+export type ImportSourceSlide = {
+  number: number;
+  text: string;
+  label: string | null;
+  role: "lyrics" | "title";
+  blockId: string | null;
+};
+
+export type ImportSegment = {
+  index: number;
+  section: string | null;
+  title: string | null;
+  firstSlide: number;
+  lastSlide: number;
+  lyrics: SongLyrics;
+  presentationSequence: string[];
+  slides: ImportSourceSlide[];
+  warnings: PresentationWarning[];
+};
+
+export type PresentationImport = {
+  fileName: string;
+  slideCount: number;
+  segments: ImportSegment[];
+  suggestedSegment: number;
+  warnings: PresentationWarning[];
+};
+
+// --- Weekly PowerPoint decks ------------------------------------------------------------------
+
+export type PresentationType = "THU_NAM" | "CN";
+
+export type SongSection = "nhapLe" | "dangLe" | "hiepLe" | "ketLe";
+
+export type SongRef = { id: number; title: string; location: string; composer: string | null; hasLyrics: boolean };
+
+export type WeeklyInput = {
+  nhapLe: number | null;
+  dapCaTitle: string;
+  dapCaText: string;
+  alleluiaText: string;
+  dangLe: number | null;
+  hiepLe: number | null;
+  ketLe: number | null;
+};
+
+export type GenerateInput = WeeklyInput & { presentationId: number | null; types: PresentationType[] };
+
+export type Generation = {
+  id: number;
+  presentationId: number;
+  batch: string;
+  presentationType: PresentationType;
+  templateVersion: string;
+  revision: number;
+  status: "succeeded" | "failed";
+  fileName: string;
+  sizeBytes: number | null;
+  slideCount: number | null;
+  warnings: PresentationWarning[];
+  errorMessage: string | null;
+  createdAt: string;
+  createdByName: string | null;
+  /** Built from the week's input as it is now. */
+  current: boolean;
+};
+
+export type WeeklyPresentation = {
+  id: number;
+  revision: number;
+  nhapLe: SongRef | null;
+  dapCaTitle: string;
+  dapCaText: string;
+  alleluiaText: string;
+  dangLe: SongRef | null;
+  hiepLe: SongRef | null;
+  ketLe: SongRef | null;
+  createdAt: string;
+  updatedAt: string;
+  createdByName: string | null;
+  updatedByName: string | null;
+  /** Newest first. */
+  generations: Generation[];
+};
+
+/** What a batch of files was built from (kept as it was, even if the songs change later). */
+export type GenerationInputs = {
+  songs?: Partial<Record<SongSection, { id: number; title: string; location: string }>>;
+  dapCaTitle?: string;
+  dapCaText?: string;
+  alleluiaText?: string;
+};
+
+/** The files of one click ("Tạo slide thứ 5", "Tạo slide CN" or "Tạo cả 2"). */
+export type GenerationBatch = {
+  batch: string;
+  presentationId: number;
+  createdAt: string;
+  createdByName: string | null;
+  inputs: GenerationInputs;
+  generations: Generation[];
+};
+
+export type GenerationHistory = { items: GenerationBatch[]; total: number; page: number; pageSize: number };

@@ -1,0 +1,307 @@
+import { describe, expect, it } from "vitest";
+import type { Generation, WeeklyPresentation } from "@/api/types";
+import { createTranslator } from "@/lib/i18n/config";
+import {
+  addChorus,
+  addSlide,
+  addVerse,
+  blocksOf,
+  draftFrom,
+  draftInput,
+  makeChorus,
+  makeVerse,
+  moveInSequence,
+  moveSlide,
+  notInSequence,
+  removeBlock,
+  sequenceText,
+  shiftKind,
+  shiftSlide,
+  startDraft,
+  suggestedSequence,
+  type LyricsDraft,
+} from "@/lib/lyrics";
+import {
+  batchKind,
+  bothReady,
+  emptyValues,
+  hasInput,
+  latestFiles,
+  normalized,
+  sameInput,
+  valuesFrom,
+  WEEKLY_ROWS,
+  warningText,
+  weeklyInput,
+} from "@/lib/presentations";
+
+/** A song with a chorus and two verses, sung "1, ĐK, 2, ĐK". */
+function song(sequence = ["verse_1", "chorus", "verse_2", "chorus"]): LyricsDraft {
+  return draftFrom(
+    {
+      chorus: { id: "chorus", label: "ĐK", slides: ["c1", "c2"] },
+      verses: [
+        { id: "verse_1", label: "1", slides: ["a1"] },
+        { id: "verse_2", label: "2", slides: ["b1"] },
+      ],
+    },
+    sequence,
+  );
+}
+
+/** What the congregation sees, slide after slide. */
+function projected(draft: LyricsDraft) {
+  const blocks = new Map(blocksOf(draft).map((block) => [block.id, block]));
+  return draft.sequence.flatMap((item) => blocks.get(item.blockId)?.slides.map((slide) => slide.text) ?? []);
+}
+
+const ids = (draft: LyricsDraft) => draft.sequence.map((item) => item.blockId);
+const verse = (draft: LyricsDraft, id: string) => draft.verses.find((item) => item.id === id)!;
+
+describe("lyrics draft", () => {
+  it("round-trips what the server stores", () => {
+    const input = draftInput(song());
+    expect(input).toEqual({
+      lyrics: {
+        chorus: { id: "chorus", label: "ĐK", slides: ["c1", "c2"] },
+        verses: [
+          { id: "verse_1", label: "1", slides: ["a1"] },
+          { id: "verse_2", label: "2", slides: ["b1"] },
+        ],
+      },
+      presentationSequence: ["verse_1", "chorus", "verse_2", "chorus"],
+    });
+    expect(draftInput(draftFrom(input.lyrics, input.presentationSequence))).toEqual(input);
+    expect(draftInput(startDraft())).toEqual({
+      lyrics: { chorus: null, verses: [{ id: "verse_1", label: "1", slides: [""] }] },
+      presentationSequence: ["verse_1"],
+    });
+  });
+
+  it("shows the order with labels, and every slide of every block it names", () => {
+    const draft = song(["chorus", "verse_1", "chorus", "verse_2", "chorus"]);
+    expect(sequenceText(draft)).toBe("ĐK, 1, ĐK, 2, ĐK");
+    // Repeated choruses are kept, with all their slides.
+    expect(projected(draft)).toEqual(["c1", "c2", "a1", "c1", "c2", "b1", "c1", "c2"]);
+    const unlabeled = draftFrom({ chorus: null, verses: [{ id: "verse_1", label: "", slides: ["x"] }] }, ["verse_1"]);
+    expect(sequenceText(unlabeled)).toBe("#1");
+  });
+
+  it("suggests the usual order, starting with the chorus or not", () => {
+    expect(suggestedSequence(song(), false)).toEqual(["verse_1", "chorus", "verse_2", "chorus"]);
+    expect(suggestedSequence(song(), true)).toEqual(["chorus", "verse_1", "chorus", "verse_2", "chorus"]);
+    const chorusOnly = draftFrom({ chorus: { id: "chorus", label: "ĐK", slides: ["c"] }, verses: [] }, []);
+    expect(suggestedSequence(chorusOnly, false)).toEqual(["chorus"]);
+  });
+
+  it("lists blocks that are never sung", () => {
+    expect(notInSequence(song()).map((block) => block.id)).toEqual([]);
+    expect(notInSequence(song(["verse_1", "chorus"])).map((block) => block.id)).toEqual(["verse_2"]);
+  });
+});
+
+describe("lyrics editor changes", () => {
+  it("adds a verse, and the chorus after it when the order is the usual one", () => {
+    const usual = addVerse(song());
+    expect(verse(usual, "verse_3").label).toBe("3");
+    expect(ids(usual)).toEqual(["verse_1", "chorus", "verse_2", "chorus", "verse_3", "chorus"]);
+
+    const startsWithChorus = addVerse(song(["chorus", "verse_1", "chorus", "verse_2", "chorus"]));
+    expect(ids(startsWithChorus)).toEqual(["chorus", "verse_1", "chorus", "verse_2", "chorus", "verse_3", "chorus"]);
+
+    // An order the admin made by hand only gets the new verse at the end.
+    const custom = addVerse(song(["verse_1", "verse_2", "chorus"]));
+    expect(ids(custom)).toEqual(["verse_1", "verse_2", "chorus", "verse_3"]);
+  });
+
+  it("adds a chorus after each verse when the order lists only the verses", () => {
+    const versesOnly = draftFrom(
+      {
+        chorus: null,
+        verses: [
+          { id: "verse_1", label: "1", slides: ["a"] },
+          { id: "verse_2", label: "2", slides: ["b"] },
+        ],
+      },
+      ["verse_1", "verse_2"],
+    );
+    const withChorus = addChorus(versesOnly);
+    expect(withChorus.chorus?.label).toBe("ĐK");
+    expect(ids(withChorus)).toEqual(["verse_1", "chorus", "verse_2", "chorus"]);
+    expect(ids(addChorus({ ...versesOnly, sequence: versesOnly.sequence.slice(1) }))).toEqual(["verse_2", "chorus"]);
+  });
+
+  it("removes a block from the order without leaving the chorus twice in a row", () => {
+    const draft = song();
+    expect(ids(removeBlock(draft, verse(draft, "verse_2").key))).toEqual(["verse_1", "chorus"]);
+    const chorusFirst = song(["chorus", "verse_1", "chorus", "verse_2", "chorus"]);
+    expect(ids(removeBlock(chorusFirst, chorusFirst.chorus!.key))).toEqual(["verse_1", "verse_2"]);
+    expect(ids(removeBlock(chorusFirst, verse(chorusFirst, "verse_1").key))).toEqual(["chorus", "verse_2", "chorus"]);
+  });
+
+  it("swaps a verse with the chorus without changing what is sung", () => {
+    const draft = song();
+    const swapped = makeChorus(draft, verse(draft, "verse_1").key);
+    expect(swapped.chorus?.slides.map((slide) => slide.text)).toEqual(["a1"]);
+    expect(verse(swapped, "verse_1").slides.map((slide) => slide.text)).toEqual(["c1", "c2"]);
+    expect(ids(swapped)).toEqual(["chorus", "verse_1", "verse_2", "verse_1"]);
+    expect(projected(swapped)).toEqual(projected(draft));
+  });
+
+  it("turns a verse into the chorus, and the chorus back into a verse", () => {
+    const noChorus = draftFrom(
+      {
+        chorus: null,
+        verses: [
+          { id: "verse_1", label: "1", slides: ["a"] },
+          { id: "verse_2", label: "ĐK", slides: ["refrain"] },
+        ],
+      },
+      ["verse_1", "verse_2", "verse_1", "verse_2"],
+    );
+    const chorus = makeChorus(noChorus, verse(noChorus, "verse_2").key);
+    expect(chorus.chorus?.slides.map((slide) => slide.text)).toEqual(["refrain"]);
+    expect(chorus.verses.map((item) => item.id)).toEqual(["verse_1"]);
+    expect(ids(chorus)).toEqual(["verse_1", "chorus", "verse_1", "chorus"]);
+    expect(projected(chorus)).toEqual(projected(noChorus));
+
+    const back = makeVerse(chorus);
+    expect(back.chorus).toBeNull();
+    expect(verse(back, "verse_2").label).toBe("2");
+    expect(ids(back)).toEqual(["verse_1", "verse_2", "verse_1", "verse_2"]);
+  });
+
+  it("moves slides within a block and across blocks", () => {
+    const draft = song();
+    const [c1, c2] = draft.chorus!.slides;
+    const a1 = verse(draft, "verse_1").slides[0];
+    const texts = (value: LyricsDraft) => blocksOf(value).map((block) => block.slides.map((slide) => slide.text));
+
+    expect(texts(moveSlide(draft, c2.key, draft.chorus!.key, c1.key))).toEqual([["c2", "c1"], ["a1"], ["b1"]]);
+    expect(texts(shiftSlide(draft, c1.key, 1))).toEqual([["c2", "c1"], ["a1"], ["b1"]]);
+    // The last slide of a block goes to the start of the next one, the first to the end of the previous.
+    expect(texts(shiftSlide(draft, c2.key, 1))).toEqual([["c1"], ["c2", "a1"], ["b1"]]);
+    expect(texts(shiftSlide(draft, a1.key, -1))).toEqual([["c1", "c2", "a1"], [], ["b1"]]);
+    expect(shiftKind(draft, c1.key, -1)).toBeNull();
+    expect(shiftKind(draft, c1.key, 1)).toBe("within");
+    expect(shiftKind(draft, c2.key, 1)).toBe("across");
+    expect(shiftKind(draft, verse(draft, "verse_2").slides[0].key, 1)).toBeNull();
+  });
+
+  it("adds a slide below another one", () => {
+    const draft = song();
+    const { draft: next, slideKey } = addSlide(draft, draft.chorus!.key, draft.chorus!.slides[0].key);
+    expect(next.chorus!.slides.map((slide) => slide.text)).toEqual(["c1", "", "c2"]);
+    expect(next.chorus!.slides[1].key).toBe(slideKey);
+  });
+
+  it("reorders the singing order", () => {
+    const draft = song();
+    const moved = moveInSequence(draft, draft.sequence[1].key, 0);
+    expect(ids(moved)).toEqual(["chorus", "verse_1", "verse_2", "chorus"]);
+    expect(ids(moveInSequence(draft, draft.sequence[0].key, 99))).toEqual(["chorus", "verse_2", "chorus", "verse_1"]);
+  });
+});
+
+function generation(overrides: Partial<Generation>): Generation {
+  return {
+    id: 1,
+    presentationId: 7,
+    batch: "b1",
+    presentationType: "THU_NAM",
+    templateVersion: "THU_NAM_v1",
+    revision: 1,
+    status: "succeeded",
+    fileName: "THỨ NĂM.pptx",
+    sizeBytes: 1000,
+    slideCount: 20,
+    warnings: [],
+    errorMessage: null,
+    createdAt: "2026-12-10T10:00:00Z",
+    createdByName: "Admin",
+    current: true,
+    ...overrides,
+  };
+}
+
+function week(generations: Generation[] = []): WeeklyPresentation {
+  const ref = (id: number) => ({ id, title: `Bài ${id}`, location: `NL-1.0${id}`, composer: null, hasLyrics: true });
+  return {
+    id: 7,
+    revision: 1,
+    nhapLe: ref(1),
+    dapCaTitle: "TV 144",
+    dapCaText: "Lạy Chúa,\nxin chúc tụng Chúa.",
+    alleluiaText: "Alleluia, alleluia.",
+    dangLe: ref(2),
+    hiepLe: ref(3),
+    ketLe: ref(4),
+    createdAt: "2026-12-10T10:00:00Z",
+    updatedAt: "2026-12-10T10:00:00Z",
+    createdByName: "Admin",
+    updatedByName: "Admin",
+    generations,
+  };
+}
+
+describe("weekly form", () => {
+  it("keeps the order of the Mass", () => {
+    expect(WEEKLY_ROWS).toEqual(["nhapLe", "dapCa", "alleluia", "dangLe", "hiepLe", "ketLe"]);
+    expect(Object.keys(weeklyInput(emptyValues()))).toEqual([
+      "nhapLe",
+      "dapCaTitle",
+      "dapCaText",
+      "alleluiaText",
+      "dangLe",
+      "hiepLe",
+      "ketLe",
+    ]);
+    expect(weeklyInput(valuesFrom(week()))).toMatchObject({ nhapLe: 1, dangLe: 2, hiepLe: 3, ketLe: 4, dapCaTitle: "TV 144" });
+  });
+
+  it("cleans text the way the server does", () => {
+    expect(normalized("  Lạy   Chúa \r\n\r\n\r\n\r\n xin chúc​ tụng\t ")).toBe("Lạy Chúa\n\nxin chúc tụng");
+    expect(normalized("ÐK: Chúa")).toBe("ĐK: Chúa");
+    // Decomposed accents (some phones and keyboards) are the same text.
+    expect(normalized("Chúa")).toBe("Chúa");
+  });
+
+  it("tells whether the form still holds the saved week", () => {
+    const saved = week();
+    const values = valuesFrom(saved);
+    expect(sameInput(values, saved)).toBe(true);
+    expect(sameInput({ ...values, dapCaText: "Lạy Chúa,  \r\nxin chúc tụng Chúa.\n" }, saved)).toBe(true);
+    expect(sameInput({ ...values, alleluiaText: "Alleluia." }, saved)).toBe(false);
+    expect(sameInput({ ...values, songs: { ...values.songs, ketLe: null } }, saved)).toBe(false);
+    expect(hasInput(emptyValues())).toBe(false);
+    expect(hasInput({ ...emptyValues(), alleluiaText: "  \n " })).toBe(false);
+    expect(hasInput({ ...emptyValues(), dapCaTitle: "TV 22" })).toBe(true);
+  });
+
+  it("shows the newest file of each deck and offers both only when both are up to date", () => {
+    const newest = [
+      generation({ id: 3, batch: "b2", presentationType: "CN", fileName: "CN.pptx" }),
+      generation({ id: 2, batch: "b1", presentationType: "THU_NAM" }),
+      generation({ id: 1, batch: "b0", presentationType: "CN", fileName: "CN.pptx", status: "failed" }),
+    ];
+    expect(latestFiles(week(newest)).map((file) => file.id)).toEqual([2, 3]);
+    expect(bothReady(week(newest))).toBe(true);
+    expect(bothReady(week([newest[0], generation({ id: 2, current: false })]))).toBe(false);
+    expect(bothReady(week([newest[0]]))).toBe(false);
+    expect(bothReady(week([generation({ id: 4, presentationType: "CN", status: "failed" }), newest[1]]))).toBe(false);
+  });
+
+  it("names what a click made", () => {
+    expect(batchKind({ generations: [generation({}), generation({ presentationType: "CN" })] })).toBe("both");
+    expect(batchKind({ generations: [generation({ presentationType: "CN" })] })).toBe("CN");
+  });
+
+  it("translates warnings from the server", () => {
+    const t = createTranslator("vi");
+    expect(warningText(t, { key: "warnings.hiddenSlidesSkipped", params: { count: 1 } })).toBe("Đã bỏ qua 1 slide ẩn.");
+    const params = { section: "NHẬP LỄ", title: "Trời Cao", block: "ĐK", slide: 2, count: 2 };
+    expect(warningText(t, { key: "warnings.slideSplit", params })).toBe(
+      "NHẬP LỄ – Trời Cao: slide 2 của ĐK quá dài nên được chia thành 2 slide.",
+    );
+  });
+});

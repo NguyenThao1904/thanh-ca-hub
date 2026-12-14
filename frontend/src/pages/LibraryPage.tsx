@@ -61,6 +61,7 @@ export function LibraryPage() {
     updatedAt: row.updatedAt,
     hasPdf: row.hasPdf,
     imageCount: row.imageCount,
+    hasLyrics: row.hasLyrics,
   }));
 
   const pageCount = Math.max(1, Math.ceil(total / PAGE_SIZE));

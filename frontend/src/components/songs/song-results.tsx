@@ -1,5 +1,6 @@
 import type { MouseEvent } from "react";
 import { Link, useNavigate } from "react-router";
+import { PresentationStatus } from "@/components/lyrics/presentation-status";
 import { formatDate } from "@/lib/format";
 import { useI18n } from "@/lib/i18n/client";
 import { FileIndicators } from "./file-indicators";
@@ -18,6 +19,7 @@ export type SongRow = {
   updatedAt: string;
   hasPdf: boolean;
   imageCount: number;
+  hasLyrics: boolean;
 };
 
 /** Desktop: a table where the whole row opens the song. Phones: compact cards. */
@@ -62,7 +64,7 @@ function SongTable({ songs }: { songs: SongRow[] }) {
             <th scope="col" className="hidden w-36 px-4 py-3 xl:table-cell">
               {t("library.columns.category")}
             </th>
-            <th scope="col" className="w-32 px-4 py-3">
+            <th scope="col" className="w-40 px-4 py-3">
               {t("library.columns.files")}
             </th>
             <th scope="col" className="hidden w-32 px-4 py-3 2xl:table-cell">
@@ -101,6 +103,7 @@ function SongTable({ songs }: { songs: SongRow[] }) {
               <td className="hidden px-4 py-3 text-[15px] text-stone-700 xl:table-cell">{song.categoryName}</td>
               <td className="px-4 py-3">
                 <FileIndicators hasPdf={song.hasPdf} imageCount={song.imageCount} />
+                <PresentationStatus hasLyrics={song.hasLyrics} wrap className="mt-1.5" />
               </td>
               <td className="hidden px-4 py-3 text-sm whitespace-nowrap text-stone-600 2xl:table-cell">
                 {formatDate(song.updatedAt, locale)}
@@ -141,6 +144,7 @@ function SongCards({ songs }: { songs: SongRow[] }) {
             {song.firstSentence ? (
               <p className="mt-1.5 line-clamp-2 text-[15px] text-stone-600 italic">“{song.firstSentence}”</p>
             ) : null}
+            <PresentationStatus hasLyrics={song.hasLyrics} className="mt-2" />
             {song.hasPdf ? <span className="sr-only">{t("files.pdfAvailable")}</span> : null}
           </Link>
         </li>

@@ -35,7 +35,8 @@ export function detectMimeType(file: Pick<FileLike, "name" | "type">) {
   return fromExtension ?? file.type ?? "";
 }
 
-export type FileProblem = { problem: "type" | "size"; maxBytes: number };
+/** "old": a PowerPoint 97–2003 file (.ppt), which must be saved as .pptx first. */
+export type FileProblem = { problem: "type" | "size" | "old"; maxBytes: number };
 
 export function checkFile(file: FileLike, kind: FileKind): FileProblem | null {
   const mime = detectMimeType(file);
@@ -56,4 +57,17 @@ export function formatBytes(bytes: number, localeTag: string) {
   }
   const digits = unit === 0 || value >= 10 ? 0 : 1;
   return `${new Intl.NumberFormat(localeTag, { maximumFractionDigits: digits }).format(value)} ${units[unit]}`;
+}
+
+// Old PowerPoint files imported into a song's presentation lyrics (backend/thanhca/files.py).
+export const MAX_PPTX_BYTES = 40 * 1024 * 1024;
+export const PPTX_ACCEPT = ".pptx,application/vnd.openxmlformats-officedocument.presentationml.presentation";
+
+/** Only .pptx files (an old .ppt must be saved as .pptx first); the server checks the content. */
+export function checkPptx(file: FileLike): FileProblem | null {
+  const extension = fileExtension(file.name);
+  if (extension === "ppt") return { problem: "old", maxBytes: MAX_PPTX_BYTES };
+  if (extension !== "pptx") return { problem: "type", maxBytes: MAX_PPTX_BYTES };
+  if (file.size > MAX_PPTX_BYTES) return { problem: "size", maxBytes: MAX_PPTX_BYTES };
+  return null;
 }

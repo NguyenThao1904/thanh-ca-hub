@@ -44,6 +44,7 @@ export function NewSongPage() {
         }}
         existingImages={[]}
         existingPdf={null}
+        existingLyrics={{ lyrics: null, sequence: null }}
       />
     </>
   );
@@ -51,6 +52,7 @@ export function NewSongPage() {
 
 export function EditSongPage() {
   const { t } = useI18n();
+  const [searchParams] = useSearchParams();
   const songId = parseWholeNumber(useParams().id);
   const categories = useCategories();
   const song = useSong(songId);
@@ -100,6 +102,8 @@ export function EditSongPage() {
         }}
         existingImages={data.images.map((image) => ({ id: image.id, fileName: image.fileName }))}
         existingPdf={data.pdf ? { id: data.pdf.id, fileName: data.pdf.fileName, sizeBytes: data.pdf.sizeBytes } : null}
+        existingLyrics={{ lyrics: data.lyrics, sequence: data.presentationSequence }}
+        focusImport={searchParams.get("import") === "1"}
       />
     </>
   );

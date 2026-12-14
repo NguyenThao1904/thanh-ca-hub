@@ -1,8 +1,10 @@
-import { MapPin, Pencil } from "lucide-react";
+import { FileUp, MapPin, Pencil } from "lucide-react";
 import type { ReactNode } from "react";
 import { useParams } from "react-router";
 import { useCurrentUser, useSong, useSongHistory } from "@/api/queries";
 import { AuditList } from "@/components/activity/audit-list";
+import { LyricsView } from "@/components/lyrics/lyrics-view";
+import { PresentationStatus } from "@/components/lyrics/presentation-status";
 import { DeleteSongButton } from "@/components/songs/delete-song-button";
 import { BackToLibraryLink } from "@/components/songs/library-memory";
 import { LocationBadge } from "@/components/songs/location-badge";
@@ -114,6 +116,34 @@ export function SongPage() {
             pdf={song.pdf ? { id: song.pdf.id, fileName: song.pdf.fileName, sizeBytes: song.pdf.sizeBytes } : null}
             images={song.images.map((image) => ({ id: image.id, fileName: image.fileName, sizeBytes: image.sizeBytes }))}
           />
+        </div>
+      </Card>
+
+      <Card className="mt-6">
+        <CardHeader
+          title={t("lyrics.title")}
+          description={<PresentationStatus hasLyrics={song.hasLyrics} className="mt-1" />}
+          actions={
+            user.isAdmin ? (
+              <div className="flex flex-wrap gap-2">
+                {!song.hasLyrics ? (
+                  <ButtonLink href={`/songs/${song.id}/edit?import=1#lyrics`} size="sm" icon={<FileUp className="size-4" aria-hidden />}>
+                    {t("lyrics.import")}
+                  </ButtonLink>
+                ) : null}
+                <ButtonLink href={`/songs/${song.id}/edit#lyrics`} variant="secondary" size="sm" icon={<Pencil className="size-4" aria-hidden />}>
+                  {t("lyrics.edit")}
+                </ButtonLink>
+              </div>
+            ) : null
+          }
+        />
+        <div className="p-5">
+          {song.lyrics && song.presentationSequence ? (
+            <LyricsView lyrics={song.lyrics} sequence={song.presentationSequence} />
+          ) : (
+            <p className="text-[15px] text-stone-600">{t("lyrics.none")}</p>
+          )}
         </div>
       </Card>
 

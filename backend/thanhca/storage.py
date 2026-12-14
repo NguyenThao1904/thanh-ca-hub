@@ -33,6 +33,8 @@ LINK_SECONDS = 60 * 60
 class Storage(Protocol):
     def save(self, key: str, data: BinaryIO, content_type: str) -> None: ...
 
+    def read(self, key: str) -> bytes: ...
+
     def delete(self, keys: Iterable[str]) -> None: ...
 
     def exists(self, key: str) -> bool: ...
@@ -71,6 +73,9 @@ class LocalStorage:
         except BaseException:
             Path(temporary).unlink(missing_ok=True)
             raise
+
+    def read(self, key: str) -> bytes:
+        return self._path(key).read_bytes()
 
     def delete(self, keys: Iterable[str]) -> None:
         for key in keys:
@@ -124,6 +129,9 @@ class S3Storage:
 
     def save(self, key: str, data: BinaryIO, content_type: str) -> None:
         self.client.upload_fileobj(data, self.bucket, self._object(key), ExtraArgs={"ContentType": content_type})
+
+    def read(self, key: str) -> bytes:
+        return self.client.get_object(Bucket=self.bucket, Key=self._object(key))["Body"].read()
 
     def delete(self, keys: Iterable[str]) -> None:
         objects = [{"Key": self._object(key)} for key in keys]

@@ -105,17 +105,29 @@ type ConfirmDialogProps = {
   onConfirm: () => void;
   pending?: boolean;
   tone?: "danger" | "primary";
+  /** Defaults to "Cancel". */
+  cancelLabel?: string;
 };
 
 /** Confirmation with "Cancel" focused by default, so Enter never confirms by accident. */
-export function ConfirmDialog({ open, onClose, title, children, confirmLabel, onConfirm, pending, tone = "danger" }: ConfirmDialogProps) {
+export function ConfirmDialog({
+  open,
+  onClose,
+  title,
+  children,
+  confirmLabel,
+  onConfirm,
+  pending,
+  tone = "danger",
+  cancelLabel,
+}: ConfirmDialogProps) {
   const { t } = useI18n();
   return (
     <Dialog open={open} onClose={onClose} title={title} dismissible={!pending}>
       <div className="space-y-2 text-[15px] leading-relaxed text-stone-700">{children}</div>
       <DialogActions>
         <Button variant="secondary" onClick={onClose} disabled={pending} data-autofocus>
-          {t("common.cancel")}
+          {cancelLabel ?? t("common.cancel")}
         </Button>
         <Button variant={tone === "danger" ? "danger" : "primary"} onClick={onConfirm} loading={pending}>
           {confirmLabel}

@@ -24,7 +24,16 @@ from thanhca import security
 from thanhca.app import create_app
 from thanhca.config import Settings
 from thanhca.db import run_migrations
-from thanhca.models import Attachment, AuditLog, Category, Song, User, UserSession
+from thanhca.models import (
+    Attachment,
+    AuditLog,
+    Category,
+    PresentationGeneration,
+    Song,
+    User,
+    UserSession,
+    WeeklyPresentation,
+)
 from thanhca.sample_data import load_sample_songs
 
 from helpers import new_client, signed_in
@@ -68,7 +77,16 @@ def app(settings: Settings):
 def clean(app) -> Iterator[None]:
     """Every test starts with the 14 default categories and nothing else."""
     with app.state.db.session() as session:
-        for table in (AuditLog, Attachment, Song, UserSession, User, Category):
+        for table in (
+            AuditLog,
+            PresentationGeneration,
+            WeeklyPresentation,
+            Attachment,
+            Song,
+            UserSession,
+            User,
+            Category,
+        ):
             session.execute(delete(table))
         session.add_all(Category(**values) for values in app.state.default_categories)
         session.commit()

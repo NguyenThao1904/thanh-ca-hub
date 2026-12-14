@@ -8,13 +8,13 @@ from typing import Any
 
 from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
-from sqlalchemy.orm import Session, selectinload
+from sqlalchemy.orm import Session, selectinload, undefer
 
 from .. import audit
 from ..errors import AppError, not_found
 from ..location import format_location, song_label
 from ..models import MAX_PAGE, Attachment, Category, Song, User, utcnow
-from ..schemas import AttachmentOut, CategoryRef, FileChanges, LocationCheck, SongDetail, SongInput
+from ..schemas import AttachmentOut, CategoryRef, FileChanges, LocationCheck, SongDetail, SongInput, SongLyrics
 from ..storage import Storage
 
 logger = logging.getLogger(__name__)
@@ -26,7 +26,7 @@ def load_song(db: Session, song_id: int, *, lock: bool = False) -> Song:
     statement = (
         select(Song)
         .where(Song.id == song_id)
-        .options(selectinload(Song.attachments))
+        .options(selectinload(Song.attachments), undefer(Song.lyrics), undefer(Song.presentation_sequence))
         # Reload the files even if this session already has the song (their order may have changed).
         .execution_options(populate_existing=True)
     )
@@ -57,6 +57,9 @@ def song_detail(song: Song) -> SongDetail:
         category=CategoryRef.model_validate(song.category),
         pdf=AttachmentOut.model_validate(pdf) if pdf else None,
         images=[AttachmentOut.model_validate(image) for image in song.images],
+        has_lyrics=song.lyrics is not None,
+        lyrics=SongLyrics.model_validate(song.lyrics) if song.lyrics is not None else None,
+        presentation_sequence=song.presentation_sequence,
     )
 
 

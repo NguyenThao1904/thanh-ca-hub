@@ -16,8 +16,8 @@ from starlette.types import ASGIApp, Message, Receive, Scope, Send
 from .config import Settings
 from .db import Database, run_migrations
 from .errors import error_response, install_error_handlers, not_found
-from .files import MAX_UPLOAD_REQUEST_BYTES
-from .routers import admin, auth, songs
+from .files import MAX_IMPORT_REQUEST_BYTES, MAX_UPLOAD_REQUEST_BYTES
+from .routers import admin, auth, presentations, songs
 from .security import LoginLimiter
 from .services import songs as song_service
 from .services import users as user_service
@@ -30,6 +30,11 @@ logger = logging.getLogger("thanhca")
 CSRF_HEADER = "x-requested-with"
 CSRF_VALUE = "thanhca"
 MAX_JSON_BODY_BYTES = 1024 * 1024
+# Requests that carry a file may be larger: (limit, size shown in the error message).
+_BODY_LIMITS = {
+    "/api/uploads": (MAX_UPLOAD_REQUEST_BYTES, "25 MB"),
+    "/api/presentation-import": (MAX_IMPORT_REQUEST_BYTES, "40 MB"),
+}
 
 
 class _BodyTooLarge(Exception):
@@ -55,10 +60,10 @@ class GuardMiddleware:
             if headers.get(CSRF_HEADER) != CSRF_VALUE:
                 await error_response(403, "errors.forbidden")(scope, receive, send)
                 return
-            limit = MAX_UPLOAD_REQUEST_BYTES if path == "/api/uploads" else MAX_JSON_BODY_BYTES
+            limit, size = _BODY_LIMITS.get(path, (MAX_JSON_BODY_BYTES, "25 MB"))
             length = headers.get("content-length")
             if length and length.isdigit() and int(length) > limit:
-                await error_response(413, "errors.fileTooLarge", params={"name": "", "size": "25 MB"})(
+                await error_response(413, "errors.fileTooLarge", params={"name": "", "size": size})(
                     scope, receive, send
                 )
                 return
@@ -86,7 +91,8 @@ class GuardMiddleware:
             await self.app(scope, receive, send_with_headers)
         except _BodyTooLarge:
             if not started:
-                await error_response(413, "errors.fileTooLarge", params={"name": "", "size": "25 MB"})(
+                size = _BODY_LIMITS.get(path, (MAX_JSON_BODY_BYTES, "25 MB"))[1]
+                await error_response(413, "errors.fileTooLarge", params={"name": "", "size": size})(
                     scope, receive, send
                 )
 
@@ -204,6 +210,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(auth.router)
     app.include_router(songs.router)
     app.include_router(admin.router)
+    app.include_router(presentations.router)
     _mount_web_app(app, settings.frontend_dist)
 
     app.add_middleware(GuardMiddleware, content_security_policy=_content_security_policy(storage.external_origin))

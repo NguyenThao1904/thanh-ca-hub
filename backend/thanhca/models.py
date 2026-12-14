@@ -77,12 +77,17 @@ class Base(DeclarativeBase):
 # history must not point to the wrong song).
 BigId = BigInteger().with_variant(Integer(), "sqlite")
 JsonData = JSON().with_variant(JSONB(), "postgresql")
+# Optional JSON: Python None is stored as SQL NULL (not as the JSON value null), so that
+# "IS NULL" means "nothing stored".
+OptionalJson = JSON(none_as_null=True).with_variant(JSONB(none_as_null=True), "postgresql")
 
 ROLES = ("admin", "member")
 FILE_TYPES = ("pdf", "image")
 MAX_BINDERS = 50
 MAX_PAGE = 999
 MAX_SONG_NUMBER = 999_999
+PRESENTATION_TYPES = ("THU_NAM", "CN")
+GENERATION_STATUSES = ("succeeded", "failed")
 
 
 class User(Base):
@@ -183,6 +188,13 @@ class Song(Base):
     # Lower-case with accents, to rank exact-accent matches first.
     search_exact: Mapped[str] = mapped_column(Text, default="")
 
+    # Presentation lyrics for the weekly PowerPoint decks (docs/PRESENTATIONS.md):
+    # {"verses": [{"id", "label", "slides"}], "chorus": {...} | null} and the order the blocks are
+    # sung in (["chorus", "verse_1", "chorus"]). Both null until imported or typed. Loaded only
+    # when used: the library list never needs the text.
+    lyrics: Mapped[dict[str, Any] | None] = mapped_column(OptionalJson, deferred=True)
+    presentation_sequence: Mapped[list[str] | None] = mapped_column(OptionalJson, deferred=True)
+
     created_at: Mapped[datetime] = mapped_column(default=utcnow, index=True)
     updated_at: Mapped[datetime] = mapped_column(default=utcnow, index=True)
     created_by: Mapped[int | None] = mapped_column(BigId, ForeignKey("users.id", ondelete="SET NULL"), index=True)
@@ -258,6 +270,88 @@ class Attachment(Base):
     created_by: Mapped[int | None] = mapped_column(BigId, ForeignKey("users.id", ondelete="SET NULL"), index=True)
 
     song: Mapped[Song | None] = relationship(back_populates="attachments")
+
+
+def _song_slot() -> Mapped[int | None]:
+    # A deleted song leaves the slot empty; generated files keep a copy of what they used.
+    return mapped_column(BigId, ForeignKey("songs.id", ondelete="SET NULL"), index=True)
+
+
+class WeeklyPresentation(Base):
+    """One week's input for the PowerPoint decks: the songs (by id, never a copy of their lyrics)
+    and the Đáp ca and Alleluia text typed for that week."""
+
+    __tablename__ = "weekly_presentations"
+    __table_args__ = (CheckConstraint("revision >= 1", name="revision"), {"sqlite_autoincrement": True})
+
+    id: Mapped[int] = mapped_column(BigId, primary_key=True)
+    nhap_le_song_id: Mapped[int | None] = _song_slot()
+    dang_le_song_id: Mapped[int | None] = _song_slot()
+    hiep_le_song_id: Mapped[int | None] = _song_slot()
+    ket_le_song_id: Mapped[int | None] = _song_slot()
+    dap_ca_title: Mapped[str] = mapped_column(String(200), default="")
+    dap_ca_text: Mapped[str] = mapped_column(Text, default="")
+    alleluia_text: Mapped[str] = mapped_column(Text, default="")
+    # Goes up by one on every change: generated files built from an older revision are outdated.
+    revision: Mapped[int] = mapped_column(default=1)
+    created_at: Mapped[datetime] = mapped_column(default=utcnow, index=True)
+    updated_at: Mapped[datetime] = mapped_column(default=utcnow)
+    created_by: Mapped[int | None] = mapped_column(BigId, ForeignKey("users.id", ondelete="SET NULL"), index=True)
+    updated_by: Mapped[int | None] = mapped_column(BigId, ForeignKey("users.id", ondelete="SET NULL"), index=True)
+
+    creator: Mapped[User | None] = relationship(foreign_keys=[created_by])
+    updater: Mapped[User | None] = relationship(foreign_keys=[updated_by])
+    generations: Mapped[list[PresentationGeneration]] = relationship(
+        back_populates="presentation",
+        cascade="all, delete-orphan",
+        passive_deletes=True,
+        order_by="PresentationGeneration.id.desc()",
+    )
+
+    def song_id(self, section: str) -> int | None:
+        return getattr(self, f"{section}_song_id")
+
+
+class PresentationGeneration(Base):
+    """One generated deck, or a failed attempt: the history of "Tạo PowerPoint".
+
+    The files of one click share a batch, so "Tạo cả 2" is one entry in the history.
+    """
+
+    __tablename__ = "presentation_generations"
+    __table_args__ = (
+        CheckConstraint("presentation_type in ('THU_NAM', 'CN')", name="presentation_type"),
+        CheckConstraint("status in ('succeeded', 'failed')", name="status"),
+        CheckConstraint("status = 'failed' or storage_key is not null", name="file"),
+        {"sqlite_autoincrement": True},
+    )
+
+    id: Mapped[int] = mapped_column(BigId, primary_key=True)
+    presentation_id: Mapped[int] = mapped_column(
+        BigId, ForeignKey("weekly_presentations.id", ondelete="CASCADE"), index=True
+    )
+    batch: Mapped[str] = mapped_column(String(32), index=True)
+    presentation_type: Mapped[str] = mapped_column(String(10))
+    template_version: Mapped[str] = mapped_column(String(40))
+    # The input revision the file was built from.
+    revision: Mapped[int]
+    status: Mapped[str] = mapped_column(String(10))
+    file_name: Mapped[str] = mapped_column(String(255))
+    storage_key: Mapped[str | None] = mapped_column(String(100), unique=True)
+    size_bytes: Mapped[int | None] = mapped_column(BigInteger)
+    slide_count: Mapped[int | None]
+    # [{"key": "warnings.slideSplit", "params": {...}}]: things the admin should check in the file.
+    warnings: Mapped[list[dict[str, Any]]] = mapped_column(JsonData, default=list)
+    # Translation key of the failure (details are in the server log).
+    error_message: Mapped[str | None] = mapped_column(String(200))
+    # What the file was built from (song ids, titles and locations, Đáp ca, Alleluia), so the
+    # history stays readable after songs or the input change.
+    inputs: Mapped[dict[str, Any]] = mapped_column(JsonData, default=dict)
+    created_at: Mapped[datetime] = mapped_column(default=utcnow, index=True)
+    created_by: Mapped[int | None] = mapped_column(BigId, ForeignKey("users.id", ondelete="SET NULL"), index=True)
+
+    presentation: Mapped[WeeklyPresentation] = relationship(back_populates="generations")
+    creator: Mapped[User | None] = relationship()
 
 
 class AuditLog(Base):

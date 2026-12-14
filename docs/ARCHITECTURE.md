@@ -22,6 +22,7 @@ folder structure, security and MVP scope.
 | Files | Private: a folder on the server, or any S3-compatible bucket. Every file goes through a permission check. |
 | Auth | Email + password, admin-created accounts, server-side sessions in an HttpOnly cookie. No email server needed. |
 | UI language | Vietnamese by default with an English switch (all copy from the spec is used verbatim in English) |
+| Weekly PowerPoint | Lyrics imported **once** from the old one-song decks (reviewed by an admin) into the database; THỨ NĂM.pptx and CN.pptx generated from it with python-pptx. Design: [PRESENTATIONS.md](PRESENTATIONS.md) |
 
 ---
 
@@ -176,6 +177,9 @@ with `thanhca create-admin`.
    /api/files/{id}          permission check → file (local) or 1-hour link (S3)
    /api/export/songs        current library view as .xlsx
    /api/categories, /api/users, /api/activity
+   /api/songs/{id}/lyrics   a song's presentation lyrics (admin)
+   /api/presentations/*     weekly input, generated decks, history, downloads (admin)
+   /api/presentation-import, /api/presentation-fit   old .pptx → proposal; editor fit hints (admin)
    Guard middleware         security headers, CSP, CSRF header check, request size limits
    │
    ├── SQLAlchemy ──► SQLite file (WAL)  or  PostgreSQL
@@ -266,6 +270,7 @@ The 14 default categories with their codes and binder counts are inserted by the
 | search_exact | text | lower-case with accents, to rank exact-accent matches first |
 | created_at / updated_at | timestamp | `updated_at` also changes when files change |
 | created_by / updated_by | FK → users | `on delete set null` |
+| lyrics, presentation_sequence | JSON, nullable | presentation lyrics (verses, chorus, singing order); see [PRESENTATIONS.md](PRESENTATIONS.md) |
 
 Constraints and indexes: `unique (category_id, binder_number, page_number)` (one song per location; also
 serves location sorting and the category filter), `unique (song_number)`, and indexes on `title_key`,
@@ -290,13 +295,18 @@ The display code `NL-1.01` is **never stored**. It is generated from `categories
 | column | type | notes |
 |---|---|---|
 | created_at, actor_id, actor_name | | name snapshot, so history stays readable after a user is deleted |
-| action | | `song.created/updated/deleted`, `attachment.added/removed/replaced`, `category.*`, `user.*` |
+| action | | `song.created/updated/deleted`, `song.lyrics_added/updated/cleared`, `attachment.added/removed/replaced`, `presentation.generated/deleted`, `category.*`, `user.*` |
 | entity_type, entity_id, song_id | | |
 | summary | | label snapshot, e.g. `DL-1.03 · Xin Dâng Lời Cảm Tạ` |
 | details | JSON | e.g. changed fields `{"title": ["old", "new"]}` |
 
 History entries are written by the service functions in the same transaction as the change, so a
 change is never saved without its entry (and vice versa).
+
+### Weekly PowerPoint
+`weekly_presentations` (a week's input: four song ids, Đáp ca and Alleluia text) and
+`presentation_generations` (every generated file, with its template version and an input snapshot)
+are described in [PRESENTATIONS.md](PRESENTATIONS.md) §2 (migration `0002_presentations`).
 
 ---
 
@@ -307,11 +317,12 @@ change is never saved without its entry (and vice versa).
 | `/login` | public | email + password, language switch |
 | `/` | → `/songs` | the library is the home page |
 | `/songs` | all | **Song Library**: search, category/binder chips, sort, table/cards, pagination, Excel export |
-| `/songs/:id` | all | details: big location, info, images (lightbox), PDF preview; admin Edit/Delete and change history |
+| `/songs/:id` | all | details: big location, info, images (lightbox), PDF preview, presentation lyrics (read-only); admin Edit/Delete and change history |
 | `/songs/new` | admin | add song (location first, live preview and availability check) |
-| `/songs/:id/edit` | admin | edit song and its files (replace/remove PDF, add/remove/reorder images) |
+| `/songs/:id/edit` | admin | edit song and its files (replace/remove PDF, add/remove/reorder images) and its presentation lyrics (`#lyrics`: import from an old .pptx, edit slides and order) |
 | `/dashboard` | all | totals, recently added/updated, big search |
 | `/categories` | all (manage: admin) | categories with code, binders, song count |
+| `/presentations`, `/presentations/:id` | admin | **Tạo PowerPoint**: the week's songs, Đáp ca, Alleluia; "Tạo slide thứ 5", "Tạo slide CN", "Tạo cả 2"; files and history |
 | `/users` | admin | user management |
 | `/activity` | admin | change history |
 | `/settings` | all | display name, password, language |
@@ -401,34 +412,35 @@ Esc), visible focus rings, AA contrast, `/` focuses the search box.
 ```
 thanh-ca-hub/
 ├─ Dockerfile, docker-compose.yml   one image: builds the web app, runs the Python server
-├─ docs/ARCHITECTURE.md
+├─ docs/ARCHITECTURE.md, docs/PRESENTATIONS.md
 ├─ backend/                         Python API (uv project)
 │  ├─ pyproject.toml, uv.lock, .env.example
 │  ├─ thanhca/
 │  │  ├─ main.py, app.py            entry point; app factory, middleware, web app serving
 │  │  ├─ config.py                  settings (environment variables / .env)
 │  │  ├─ db.py, models.py           engine, migrations runner, tables
-│  │  ├─ migrations/                Alembic (0001: schema + default categories)
+│  │  ├─ migrations/                Alembic (0001: schema + default categories, 0002: presentations)
 │  │  ├─ schemas.py                 request/response shapes and validation
 │  │  ├─ deps.py, security.py       session lookup, permissions, passwords, rate limiting
 │  │  ├─ errors.py                  error format and handlers
-│  │  ├─ routers/                   auth, songs (+ files, export), admin (categories, users, activity)
-│  │  ├─ services/                  search, songs, categories, users, library stats, export
+│  │  ├─ routers/                   auth, songs (+ files, lyrics, export), admin, presentations
+│  │  ├─ services/                  search, songs, lyrics, presentations, categories, users, stats, export
+│  │  ├─ presentation/              PowerPoint: templates, text fitting, rendering, old-deck import
 │  │  ├─ storage.py, files.py       local / S3 storage; file type detection and limits
 │  │  ├─ text.py, location.py       Vietnamese text folding; location codes and queries
 │  │  ├─ audit.py                   history entries
 │  │  ├─ sample_data.py             36 fictional songs (`thanhca seed`)
 │  │  └─ cli.py                     migrate, create-admin, seed, cleanup, backup
-│  └─ tests/                        pytest: search, songs, files, permissions, auth, users, categories, export
+│  └─ tests/                        pytest: search, songs, files, lyrics, presentations, import, permissions, …
 └─ frontend/                        React web app (Vite)
    ├─ index.html, public/           icons, manifest
    ├─ src/
    │  ├─ main.tsx, router.tsx       providers, start-up, routes, sign-in gate
    │  ├─ api/                       fetch client (errors, CSRF header), types, queries
    │  ├─ pages/                     login, library, song, add/edit, dashboard, admin pages
-   │  ├─ components/                ui/, layout/, songs/ (+ song-form/), categories/, users/, …
-   │  └─ lib/                       i18n (vi, en), location, library URL state, files, upload, format
-   └─ tests/                        Vitest: helpers, translations, API error keys
+   │  ├─ components/                ui/, layout/, songs/ (+ song-form/), lyrics/, presentations/, …
+   │  └─ lib/                       i18n (vi, en), location, library URL state, files, upload, lyrics, presentations
+   └─ tests/                        Vitest: helpers, translations, API error keys, lyrics editor, weekly form
 ```
 
 ---
@@ -447,6 +459,10 @@ thanh-ca-hub/
 - **Files**: no public URLs; type detected from the content (JPEG, PNG, WebP, PDF only; no SVG or
   HTML), size limits (20 MB images, 25 MB PDFs), random storage names, `nosniff`, downloads with safe
   `Content-Disposition`. Unattached uploads are visible only to the admin who uploaded them.
+- **PowerPoint**: old decks uploaded for import are read in memory (content check, 40 MB, zip-bomb
+  limits, hardened XML parsing) and never stored; generated decks are private files under random
+  names, downloaded through the same permission check. Only admins import, edit lyrics, generate
+  and download decks.
 - **Web hardening**: Content Security Policy on the web app (scripts only from the same origin),
   `X-Frame-Options: SAMEORIGIN`, `Referrer-Policy`, `Permissions-Policy`, request size limits,
   open-redirect-safe `next` parameter on sign-in, `noindex` for search engines.
@@ -472,6 +488,8 @@ thanh-ca-hub/
 - Dashboard, change history (global + per song), settings (name, password, language)
 - Vietnamese + English UI, responsive design, loading/empty/error states, home-screen install
 - Migrations, sample data (36 songs), admin bootstrap, backups, tests, setup and deploy guide
+- Weekly PowerPoint: presentation lyrics per song (one-time import from old .pptx with review,
+  editor), THỨ NĂM.pptx and CN.pptx generated from a weekly form, history (see PRESENTATIONS.md)
 
 ### Future features (designed for, not built)
 | Feature | How the current design supports it |
@@ -479,8 +497,8 @@ thanh-ca-hub/
 | QR code per song / printed labels | Stable URLs `/songs/{id}` and generated location codes; add a print page that renders QR + `NL-1.01` labels |
 | Bulk Excel import | `SongInput` validation and the duplicate checks already define a valid row; the export's columns can be the template; `openpyxl` is already installed |
 | Duplicate detection | `title_key` / `search_text` are normalised; compare new titles against them (e.g. with `difflib` or PostgreSQL `pg_trgm`) in the add form |
-| OCR from scanned sheets | Files are in storage; a background job can fill a new `lyrics` column |
-| Search inside lyrics | Add `lyrics` to `search_text` in `Song.refresh_keys` (one migration) |
+| OCR from scanned sheets | Files are in storage; a background job could propose presentation lyrics (`songs.lyrics`) for the same review as an import |
+| Search inside lyrics | Add the text of `songs.lyrics` to `search_text` in `Song.refresh_keys` and re-index |
 | Multi-category songs | Add a `song_extra_categories` join table; the physical category stays on `songs` |
 | Binder/location tracking | Already modelled (category + binder + page). Binder labels or shelf numbers can be added to `categories` |
 | Admin-configurable binder counts | Already editable on the Categories page, with no code changes |

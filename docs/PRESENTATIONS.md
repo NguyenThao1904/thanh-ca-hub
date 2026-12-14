@@ -1,0 +1,443 @@
+# Weekly PowerPoint decks: analysis and design
+
+The choir projects two decks every week: **THỨ NĂM.pptx** (Thursday Mass) and **CN.pptx**
+(Sunday Mass). Until now they were assembled by hand by copying slides out of one old PowerPoint
+file per song. This feature moves the lyrics into the database once, and then builds both decks
+from a short weekly form.
+
+```
+Old one-song .pptx ──(once per song: import, review, confirm)──► lyrics in the database
+                                                                       │
+Weekly form (4 songs + Đáp ca + Alleluia) ──────────────────────────────┤
+                                                                       ▼
+                                             one shared rendering engine
+                                               ├─ template "Thứ 5" ──► THỨ NĂM.pptx
+                                               └─ template "CN"    ──► CN.pptx
+```
+
+The old files are read **once**, at import time. The weekly generator never opens them: the
+database is the only source of the lyrics.
+
+Contents: 1. Architecture · 2. Database changes · 3. Song lyric data model · 4. Legacy import
+strategy · 5. Import-review UX · 6. Weekly form UX · 7. Generation architecture · 8. The THỨ 5
+reference · 9. The CN reference · 10. PowerPoint library · 11. Template configuration ·
+12. Validation rules · 13. Security · 14. Implementation phases.
+
+---
+
+## 1. Recommended system architecture
+
+Three layers that do not know about each other's internals:
+
+| Layer | What it holds | Where |
+|---|---|---|
+| **Song library** | Songs, with optional *presentation lyrics*: verses and chorus as slides, and the order to sing them | `songs.lyrics`, `songs.presentation_sequence` |
+| **Weekly input** | Which song is sung at Nhập lễ, Dâng lễ, Hiệp lễ, Kết lễ (by id, never a copy of the lyrics), plus the Đáp ca and Alleluia text typed for that week | `weekly_presentations` |
+| **Rendering** | Templates (configuration) and one engine that turns *content* into an editable .pptx | `thanhca/presentation/` |
+
+Backend modules (Python, like the rest of the server):
+
+```
+thanhca/presentation/
+  content.py      WeeklyContent: the week's songs (already resolved to slides), Đáp ca, Alleluia
+  templates/      base.py (what a template is), thu_nam.py, cn.py (the two templates' values)
+  fit.py          font size choice (80→78→76→74→72 pt) and slide splitting
+  render.py       the engine: WeeklyContent + template → .pptx bytes (python-pptx)
+  measure.py      the editor's hints: how each slide will fit, measured with render.py's layout
+  legacy.py       reads lyrics out of an old .pptx (import only)
+  assets/         separator.png (the parish logo slide shown between sections)
+thanhca/services/lyrics.py         validation and saving of a song's presentation lyrics; fit hints
+thanhca/services/presentations.py  weekly input, generation, history, downloads
+thanhca/routers/presentations.py   HTTP endpoints (admin only)
+```
+
+Generation is synchronous: a deck of ~40 slides is built in well under a second, so a request
+returns the finished files. "Tạo cả 2" loads the songs from the database once and renders the
+same `WeeklyContent` with both templates. Each template is rendered and stored independently, so
+one failing does not lose the other.
+
+No AI is used anywhere in weekly generation; legacy import uses deterministic rules only.
+
+## 2. Database changes
+
+One migration (`0002_presentations`), no change to existing data:
+
+**`songs`** gets two nullable JSON columns (JSONB on PostgreSQL):
+
+| Column | Meaning |
+|---|---|
+| `lyrics` | `{"verses": [...], "chorus": {...} \| null}` (section 3). `NULL` = no presentation data yet |
+| `presentation_sequence` | `["chorus", "verse_1", "chorus", ...]`; set exactly when `lyrics` is set |
+
+The song list only needs to know *whether* lyrics exist ("✓ Có dữ liệu trình chiếu"), which is
+`lyrics IS NOT NULL`. The text is not added to the search index (search stays as it is).
+
+**`weekly_presentations`**: one row per weekly input.
+
+| Column | Type | Notes |
+|---|---|---|
+| `id` | bigint PK | |
+| `nhap_le_song_id`, `dang_le_song_id`, `hiep_le_song_id`, `ket_le_song_id` | FK → songs, `ON DELETE SET NULL` | a deleted song leaves an empty slot, never a broken row |
+| `dap_ca_title` | varchar(200) | e.g. `Tv 144` (optional) |
+| `dap_ca_text` | text | the response, as typed |
+| `alleluia_text` | text | as typed |
+| `revision` | int | +1 on every change; tells which generated files match the current input |
+| `created_at/by`, `updated_at/by` | | like songs |
+
+**`presentation_generations`**: the generation history, one row per file attempt.
+
+| Column | Type | Notes |
+|---|---|---|
+| `id` | bigint PK | |
+| `presentation_id` | FK → weekly_presentations, `ON DELETE CASCADE` | |
+| `batch` | char(32) | shared by the files of one click, so "Tạo cả 2" shows as one entry |
+| `presentation_type` | `THU_NAM` \| `CN` | check constraint |
+| `template_version` | varchar(40) | `THU_NAM_v1`, `CN_v1` |
+| `revision` | int | the input revision it was built from |
+| `status` | `succeeded` \| `failed` | check constraint |
+| `file_name` | varchar(255) | `THỨ NĂM.pptx` or `CN.pptx` |
+| `storage_key` | varchar(100), unique, nullable | `presentations/<random>.pptx`; null when failed |
+| `size_bytes`, `slide_count` | int, nullable | |
+| `warnings` | JSON list | e.g. a slide that had to be split |
+| `error_message` | varchar(200), nullable | translation key of the failure |
+| `inputs` | JSON | snapshot of the input used (song ids, titles, locations, texts), so history stays readable after edits |
+| `created_at`, `created_by` | | |
+
+## 3. Song lyric data model
+
+Stored on the song, exactly in the shape of the specification (the API uses the same names):
+
+```json
+{
+  "lyrics": {
+    "verses": [
+      {"id": "verse_1", "label": "1", "slides": ["Slide 1 text", "Slide 2 text"]},
+      {"id": "verse_2", "label": "2", "slides": ["…"]}
+    ],
+    "chorus": {"id": "chorus", "label": "ĐK", "slides": ["Chorus slide 1", "Chorus slide 2"]}
+  },
+  "presentationSequence": ["verse_1", "chorus", "verse_2", "chorus"]
+}
+```
+
+- A **slide** is the text of one projected slide, with its line breaks. Slide boundaries come from
+  the old decks and are kept; nothing is merged automatically.
+- **Verse ids** are opaque (`verse_1`, `verse_2`, … in order of creation) and never change when a
+  verse is renamed or reordered. The **label** is what is shown: `1`, `2`, `3`, or anything short
+  (`Kết`). The chorus id is always `chorus`; its label defaults to `ĐK`.
+- **`presentationSequence`** lists block ids in singing order. Repeats are explicit (the chorus
+  after every verse appears every time). The generator follows it exactly and shows every slide of
+  each referenced block. A song may start with the chorus. Blocks may exist without being in the
+  sequence (the editor warns about them).
+- On a slide the label is written as in the choir's decks: `1. ` for numbers, `ĐK: ` otherwise,
+  repeated on every slide of the block (template option). Choruses are italic (template option).
+
+## 4. Legacy PowerPoint import strategy
+
+`thanhca/presentation/legacy.py`, deterministic, run when an admin uploads an old file. Nothing
+is saved by the import itself.
+
+1. **Open safely**: must be a ZIP with `ppt/presentation.xml`; at most 40 MB; limits on the number
+   of entries and on the unpacked size of each XML part (zip-bomb protection); XML parsed without
+   DTDs, entities or network access. Pictures and media are never decoded.
+2. **Slides in presentation order** (from `presentation.xml`), hidden slides skipped (reported).
+3. **Text per slide**: every text shape, groups included, sorted top-to-bottom then
+   left-to-right. Paragraphs and soft line breaks become line breaks. Text is cleaned with
+   `clean_lyrics` (Unicode NFC, `Ð` (U+00D0, seen in the CN deck as "ÐK") → `Đ`, non-breaking
+   spaces → spaces, repeated spaces collapsed, at most one empty line).
+4. **Headings are separated from lyrics**: a shape or first paragraph that starts with a section
+   name (`NHẬP LỄ:`, `Đáp ca:`, `DÂNG LỄ`, `HIỆP LỄ`, `KẾT LỄ`), or whose text is much smaller than
+   the slide's lyrics and sits above them, is a heading. `HIỆP LỄ: ĐỂ CHÚA ĐẾN` gives the section and
+   the title `ĐỂ CHÚA ĐẾN`.
+5. **Title slide**: a first slide without a label that shows the song's title is not lyrics. One
+   line counts as the title when it matches the title of the song being imported or the file name
+   (`De-Chua-Den.pptx`, accents and punctuation aside), or when it is in capitals right before the
+   first labelled slide. The title with one or two short credit lines under it
+   (`ĐỂ CHÚA ĐẾN / Lm. Thành Tâm`) counts only when it matches the song's title or the file name,
+   since two lines could as well be lyrics. The slide is marked in the review and reported.
+6. **Labels** at the start of the lyric text: `ĐK` / `ÐK` / `DK` / `Điệp khúc` → chorus; `1.`,
+   `2:`, `3)` and `PK1`, `PK 2:`, `Phiên khúc 3` → verse 1, 2, 3. The label is removed from the
+   text and kept as structure.
+7. **Grouping**: consecutive slides of the same block become its slides. A slide without a label
+   continues the current block (the choir often drops the label on the second slide). A slide with
+   the same label continues the block too, unless its text equals the block's first slide, which
+   means the block is sung again.
+8. **Blocks and sequence**: each verse number becomes one verse, all chorus occurrences become the
+   one chorus, and the order of occurrences becomes `presentationSequence`
+   (ĐK, 1, ĐK, 2, ĐK → `chorus, verse_1, chorus, verse_2, chorus`). If repeated occurrences differ,
+   the first is kept and a warning shows both. A chorus written only once in the file stays once
+   in the order: nothing is guessed, and the editor offers the usual order (`1, ĐK, 2, ĐK`) as a
+   one-click suggestion.
+9. **Whole weekly decks**: slides without text (the logo separator, picture covers) and section
+   headings split a deck into *segments*. Each segment is one song candidate; Đáp ca and Alleluia
+   segments are recognised and not offered as songs. The admin picks the segment; the one whose
+   title matches the song is preselected. A single-song file is simply one segment.
+10. **Warnings** (shown in the review): no lyrics found, first slides without a label, title slide
+    skipped, repeated chorus/verse differs, slides without text skipped, hidden slides skipped,
+    several songs in the file.
+
+AI-assisted extraction is not used. If it were ever added, it would only propose a structure in
+the same review screen; weekly generation would still never use it.
+
+## 5. Import-review UX
+
+The lyrics are edited in the section **Lời trình chiếu** of the song's edit page
+(`/songs/:id/edit#lyrics`, admins only). The song page links there: **[ Nhập dữ liệu PowerPoint ]**
+(`?import=1` puts the focus on the import button) and **[ Chỉnh sửa lời trình chiếu ]**.
+
+1. **[ Nhập dữ liệu PowerPoint ]** → choose a `.pptx` → `POST /api/presentation-import` (the file
+   and the song's title as typed in the form) returns the proposed structure. The file is read in
+   memory and discarded.
+2. The editor is filled with the proposal (not saved), with a notice: "Đây là bản nhập thử từ
+   “De-Chua-Den.pptx”. Kiểm tra rồi bấm Lưu." Warnings are listed under it. For decks with several
+   songs, a selector shows each segment (`HIỆP LỄ: ĐỂ CHÚA ĐẾN · slides 17–25`).
+3. Every slide of the original file is shown in a collapsible panel (number, text, the block it
+   went into, or "title slide"), so the admin can compare.
+4. The admin corrects anything with the normal editor: edit text, change labels, mark a block as
+   the chorus, reorder slides, move a slide to the next or previous block, add/remove slides and
+   verses, reorder the sequence.
+5. **[ Lưu bài hát ]** saves the song with its lyrics (`PUT /api/songs/{id}/lyrics`, or `DELETE`
+   when the section was emptied); **[ Bỏ bản nhập ]** puts back what was there before the import.
+   Leaving the page with unsaved changes asks first.
+
+The **editor** itself (also used without any import):
+
+- Blocks as cards: chorus card, verse cards (label field, slides as text areas with a live
+  "fits at 80 pt / smaller / will be split" hint). The hint comes from the server
+  (`POST /api/presentation-fit`, half a second after typing stops, nothing saved), measured with
+  the generator's own layout: the worst case of the two templates, the first slide under its
+  heading.
+- Add/delete/reorder slides and verses with buttons and drag and drop; "Đổi thành ĐK" / "Đổi
+  thành lời" swaps a verse and the chorus.
+- **Thứ tự trình chiếu**: the sequence as chips that can be dragged, removed or added
+  ("+ ĐK", "+ 1", …), and a one-click "1, ĐK, 2, ĐK, …" suggestion.
+- Members see the lyrics read-only on the song page; no raw JSON anywhere.
+
+## 6. Weekly form UX
+
+Page **Tạo PowerPoint** (`/presentations`, admins only; menu item under Admin):
+
+```
+Nhập Lễ    [ search song… ]  → TRỜI CAO · NL-1.03 · Lm. … · ✓ Có dữ liệu trình chiếu
+Đáp Ca     Tham chiếu [ Tv 144 ]   Lời đáp [ multi-line ]
+Alleluia   [ multi-line ]
+Dâng Lễ    [ search song… ]
+Hiệp Lễ    [ search song… ]
+Kết Lễ     [ search song… ]
+
+[ Tạo slide thứ 5 ]   [ Tạo slide CN ]   [ Tạo cả 2 ]
+```
+
+- Fields are always in liturgical order. Nothing about the week (Tuần, Mùa, Năm, Chúa Nhật) is
+  asked: the cover slide keeps an editable placeholder title with a speaker note.
+- **Song picker**: type a title, location code (`NL-1.03`), composer or first sentence; results
+  show title, location, composer and the presentation-data badge. Search uses the existing song
+  search, so accents are optional.
+- **A song without data** can be selected (no crash). It shows "Bài hát này chưa có dữ liệu trình
+  chiếu." and, for admins, **[ Nhập dữ liệu PowerPoint ]** and **[ Chỉnh sửa lời trình chiếu ]**
+  (open the song's editor in a new tab; coming back refreshes the badge). Generation is blocked
+  with a clear field error until it has data.
+- **Exactly three actions.** Each checks that the input is complete, saves it (creating the
+  weekly record the first time, at `/presentations/:id`), then generates. Results appear under the
+  form: per file, slide count, size, warnings, **[ Tải xuống ]**, or the error with
+  **[ Thử lại ]** (regenerates only that file). When both files exist for the current input,
+  **[ Tải cả 2 ]** downloads a ZIP.
+- Changing the input after generating shows a notice, and a file made before the change is marked
+  "Tạo từ dữ liệu cũ" once the other one is made again. Leaving the page with input that has not
+  been saved asks first.
+- **Lịch sử** below the form: every click (date, who, which decks, the songs, the files to
+  download, failed ones marked), 20 per page. **[ Mở ]** loads that week into the form
+  (`/presentations/:id`) to regenerate or change it; **[ Tuần mới ]** starts an empty form;
+  **[ Xóa ]** deletes a week and its files.
+
+## 7. PowerPoint generation architecture
+
+```
+POST /api/presentations/generate
+{"presentationId": null, "nhapLe": 12, "dapCaTitle": "Tv 144", "dapCaText": "…",
+ "alleluiaText": "…", "dangLe": 31, "hiepLe": 40, "ketLe": 7, "types": ["THU_NAM", "CN"]}
+  1. load the four songs once; check the input is complete (4 songs with lyrics, Đáp ca text,
+     Alleluia text) → 422 with field errors, nothing saved
+  2. WeeklyContent: slides resolved from each song's sequence
+  3. save the input: a new week when presentationId is null, otherwise revision + 1 if it changed
+  4. for each requested template, independently:
+       render(content, template) → bytes, slide count, warnings
+       store as presentations/<random>.pptx
+       record a generation row (succeeded, or failed with the error)
+  5. commit; return the week with all its files, newest first
+```
+
+| Endpoint (all admin only) | What it does |
+|---|---|
+| `POST /api/presentations/generate` | the above |
+| `GET /api/presentations/history?page=` | every click, newest first, 20 per page |
+| `GET /api/presentations/{id}` | a week's input and files |
+| `DELETE /api/presentations/{id}` | a week and its stored files |
+| `GET /api/presentations/{id}/files/{fileId}` | one generated deck |
+| `GET /api/presentations/{id}/download` | `THỨ NĂM + CN.zip`: both decks of the current input |
+| `PUT` / `DELETE /api/songs/{id}/lyrics` | save / remove a song's presentation lyrics |
+| `POST /api/presentation-import` | multipart: `file`, optional `title` or `songId` → the import proposal |
+| `POST /api/presentation-fit` | lyrics (and the song's title) → font size and splitting of each slide |
+
+The engine (`render.py`), shared by both templates:
+
+- Starts from python-pptx's blank deck, set to 16:9 widescreen (13.333 × 7.5 in); the master gets
+  the dark blue background and light text colours, so slides added later by hand in PowerPoint
+  look right; only the Blank layout is kept. Document properties are reset (no personal data).
+- Walks the template's **structure** (`cover, nhap_le, separator, dap_ca, alleluia, …`) and
+  creates slides for each item.
+- **Song sections**: the first slide carries the heading `NHẬP LỄ: TRỜI CAO` (yellow, bold, 40 pt,
+  shrinking to 28 pt only if needed to stay on one line); every saved slide becomes one slide.
+- **Đáp ca**: heading `ĐÁP CA: TV 144`, then the response. **Alleluia**: the text as typed, the
+  word "Alleluia" highlighted in yellow as in the reference.
+- **Fitting** (`fit.py`): each text is tried at 80, 78, 76, 74, 72 pt; the largest size at which
+  it fits is used. Text that does not fit at 72 pt is split over more slides, at the best place
+  (line break, then end of sentence, then comma, then a space); never shrunk further. Song slides
+  keep their saved boundaries; a split only happens when one saved slide is too long, and is
+  reported as a warning naming the song and slide.
+- The measurements use the real Arial Bold / Bold Italic advance widths (all Vietnamese letters,
+  `arial_metrics.json`) and PowerPoint's line height (1.2 × size). Checked against PowerPoint's
+  own layout of the choir's reference slides: identical line breaks for every bold Arial text box.
+- Every text is a real text box: one paragraph per line, Arial for Latin and complex scripts,
+  language `vi-VN`, explicit size/colour/bold/italic/spacing, no autofit. Nothing is an image
+  except the separator logo.
+
+## 8. Analysis of the THỨ 5 reference ("THỨ 5 2B MV.pptx")
+
+Read programmatically (XML of every slide, master and theme) and rendered through PowerPoint.
+
+- **Format**: 16:9, 13.333 × 7.5 in. One master, background solid **#002060** (the blue hex the
+  specification left open), text colour map swapped so default text is white. All slides use the
+  Blank layout; all text uses explicit **Arial**.
+- **30 slides**, in this order:
+  1. cover: 3 centred lines, yellow `#FFFF00`, 80 pt bold (`THỨ NĂM TUẦN II / MÙA VỌNG / NĂM B`)
+  2. Nhập lễ: heading `NHẬP LỄ: TRỜI CAO` (yellow, bold, 40 pt, separate text box at the top
+     left), then ĐK (2 slides) → 1 (2) → ĐK (2)
+  3. separator: full-slide picture (parish "Năm Mục Vụ 2026" logo on white, 1500 × 842 px)
+  4. Đáp ca: `Đáp ca: Tv 144` in yellow, response in white
+  5. Alleluia: one slide, white text, `Alleluia! Alleluia!` and the final `Alleluia!` in yellow
+  6. separator → Dâng lễ (heading, 1 (2) → ĐK (2): only verse 1 is sung on Thursday)
+  7. separator → Hiệp lễ (1 (2) → ĐK → PK2 (2) → ĐK → PK3 (2) → ĐK)
+  8. separator → Kết lễ (starts with the chorus: ĐK → 1 (2) → ĐK). No separator at the end.
+- **Lyrics**: Arial bold, white, 72–80 pt (Đáp ca 88 pt), justified, character spacing −3 pt on
+  most slides; choruses bold italic; the label repeated on continuation slides; text boxes nearly
+  full width (13.33 − 2 × ~0.2 in) at the top of the slide.
+- **No separator between Đáp ca and Alleluia** (the only difference in structure with CN).
+- Headings vary between 28 and 40 pt by hand; the template uses 40 pt and shrinks only when a
+  long title would need a second line.
+
+## 9. Analysis of the CN reference ("CN 1B MV (15h).pptx")
+
+- Same format and colours. **47 slides**, three masters (slides pasted from older files) with the
+  same blue background.
+- **Cover**: a picture made for that Sunday (`CHÚA NHẬT I MÙA VỌNG NĂM B · Các con hãy tỉnh thức`),
+  so it cannot be generated. The template puts an editable title slide in its place, with a
+  speaker note asking to replace it with the week's picture.
+- **A separator between every section, including between Đáp ca and Alleluia.**
+- Headings 36 pt (Nhập lễ, Đáp ca, Dâng lễ), 32 pt (Hiệp lễ), 25 pt (Kết lễ): the template
+  uses 36 pt.
+- On Sunday all verses are sung (Dâng lễ: 1, ĐK, 2, ĐK, 3, ĐK, 4, ĐK, each 2 slides), while the
+  Thursday deck used only verse 1 of the same song. The generator follows the stored sequence
+  for both; shortening a song for Thursday is done by editing the downloaded file (the
+  specification asks for one stored sequence per song).
+- Text oddities to normalise on import: `ÐK` written with U+00D0 (Icelandic eth),
+  non-breaking spaces after labels (`1. `), a second chorus slide without label and without
+  italics.
+
+## 10. Recommended PowerPoint library
+
+| Option | For | Against |
+|---|---|---|
+| **python-pptx** (chosen) | Same language and process as the server; writes real, editable text boxes; full access to the XML for details (character spacing, `vi-VN`, colour map); mature, MIT | No text measuring (solved by `fit.py`); no rendering |
+| PptxGenJS | Good API, popular | Needs Node.js on the server next to Python, a second runtime to deploy and secure |
+| Open XML SDK (.NET) | Official, complete | A .NET runtime; same measuring problem |
+| Aspose.Slides | Measures and renders | Commercial licence, heavy |
+| LibreOffice headless | Can convert/render | Large install; its layout differs from PowerPoint; only useful for previews, not needed |
+| Filling a hand-made template.pptx | Designers can edit the look | Brittle slide copying; the templates here are simple enough to describe in configuration |
+
+python-pptx writes standard Office Open XML that Microsoft PowerPoint opens without repair
+(checked with PowerPoint and with a schema validator).
+
+## 11. Template configuration structure
+
+A template is data (`templates/base.py` defines the shape; `thu_nam.py` and `cn.py` the values),
+read by the one engine:
+
+```python
+PresentationTemplate(
+    id="THU_NAM", version="THU_NAM_v1", file_name="THỨ NĂM.pptx", title="THỨ NĂM",
+    structure=(COVER, "nhap_le", SEPARATOR, "dap_ca", "alleluia", SEPARATOR,
+               "dang_le", SEPARATOR, "hiep_le", SEPARATOR, "ket_le"),
+    background="002060",
+    heading=TextStyle(size=40, min_size=28, color="FFFF00", align="left"),
+    lyrics=TextStyle(size=80, min_size=72, color="FFFFFF", char_spacing=-3),
+    psalm=TextStyle(size=80, min_size=72, color="FFFFFF"),
+    alleluia=TextStyle(size=80, min_size=72, color="FFFFFF", char_spacing=-3),
+    alleluia_highlight="FFFF00",
+    cover=Cover(lines=("THỨ NĂM TUẦN …", "MÙA …", "NĂM …"), style=..., note="…"),
+    separator=Separator(image="separator.png", background="FFFFFF"),
+    # defaults: 16:9 size, margins, text box insets, chorus_italic, label_on_every_slide
+)
+```
+
+- Changing a colour, size, the section order or where separators go is a one-line change in the
+  template file. A visual change bumps the version (`THU_NAM_v2`); every generated file records
+  the version that produced it.
+- The separator picture is `assets/separator.png`; a file with the same name in
+  `DATA_DIR/presentation/` replaces it without a code change (the logo changes with the pastoral
+  year).
+
+## 12. Validation rules
+
+**Presentation lyrics** (on save; errors point at the field):
+- at least one verse or the chorus; at most 30 verses; verse ids `verse_<n>`, unique; chorus id `chorus`
+- label: up to 20 characters (no trailing `.`/`:`; they are added when shown)
+- 1–30 slides per block; each slide 1–1,000 characters and at most 12 lines after cleaning
+- sequence: 1–60 items, each the id of an existing block; at most 200 slides in total
+- text is cleaned the same way as on import (NFC, spaces, line breaks kept)
+
+**Weekly input**: song ids must exist; Đáp ca reference ≤ 200 characters; Đáp ca and Alleluia
+text ≤ 3,000 characters and 40 lines. The input is saved by the Create buttons, and only once it is
+complete (below).
+
+**Before generating**: the four songs are chosen and each has presentation lyrics; Đáp ca text and
+Alleluia text are not empty (the reference is optional). Otherwise nothing is generated and the
+form shows which fields to fix.
+
+**Import**: `.pptx` only (checked by content, not by name), ≤ 40 MB, at least one slide with text.
+
+## 13. Security considerations
+
+- **Admins only** for everything new that changes data or produces official files: importing old
+  decks, editing lyrics and sequences, the weekly form, generating, downloading generated decks and
+  the history. Checked on the server for every request (`AdminUser` dependency), not only hidden in
+  the UI. Members can read a song's lyrics on its page.
+- All changing requests need the existing CSRF header; sessions stay HttpOnly cookies.
+- **Uploads**: content sniffed (ZIP + `ppt/presentation.xml`), size limit enforced while reading,
+  zip-bomb limits, hardened XML parsing, no media decoded, nothing from the file is ever executed or
+  stored (the file is discarded after parsing).
+- **Storage**: generated files are private objects under random names (`presentations/<32 hex>.pptx`)
+  in the existing storage (local folder or private S3 bucket). Downloads go through a permission
+  check; with S3 the browser gets a link that expires in an hour. Storage credentials stay in server
+  environment variables and are never sent to the browser or written into files.
+- Generated files contain no personal data in their document properties (author is "Thánh Ca Hub").
+- Every change is written to the activity log (lyrics added/updated/cleared, decks generated, a
+  week deleted) in the same transaction.
+
+## 14. MVP implementation phases
+
+1. **Rendering engine and templates**: text measuring and fitting, the two templates, the engine,
+   checked by rendering in PowerPoint against the references.
+2. **Lyrics data model**: migration, validation, `PUT/DELETE /api/songs/{id}/lyrics`, lyrics in
+   song details, "has lyrics" in the library; tests.
+3. **Weekly input and generation**: weekly records, generation with per-file results and retry,
+   storage, downloads and ZIP, history; tests (including partial failure).
+4. **Legacy import**: parser, endpoint, review data; tests with generated sample decks.
+5. **Web app**: library badges, song page card, lyrics editor with import review, Tạo PowerPoint
+   page with history, navigation, both languages; tests.
+6. **QA and docs**: generated decks opened and rendered in PowerPoint, schema-validated; README and
+   architecture updated.
+
+Not built (as specified): liturgical calendar, automatic Thursday/Sunday titles, AI covers,
+playlists, AI verse selection, OCR from PDF, automatic lyric rewriting, a visual template editor,
+version control of decks.

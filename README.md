@@ -9,6 +9,9 @@ binder 1, page 01.
 - Filter by category and binder; sort by location, number, title or date; export to Excel.
 - Scanned pages (full-screen, zoomable) and PDFs for every song.
 - Members can read; admins add, edit and delete songs, categories and users. Every change is recorded.
+- **Tạo PowerPoint**: the weekly Thursday and Sunday decks (THỨ NĂM.pptx, CN.pptx) built from the
+  week's songs, Đáp ca and Alleluia. Each song's lyrics are imported once from its old PowerPoint
+  file and checked by an admin. Details: [docs/PRESENTATIONS.md](docs/PRESENTATIONS.md).
 - Vietnamese and English. Works on phones.
 
 **Stack**: a Python server (FastAPI, SQLAlchemy, SQLite or PostgreSQL) that also serves the web app

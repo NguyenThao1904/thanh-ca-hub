@@ -17,7 +17,19 @@ const ACTION_KEYS: Record<string, MessageKey> = {
   "user.deactivated": "activity.user.deactivated",
   "user.password_reset": "activity.user.password_reset",
   "user.deleted": "activity.user.deleted",
+  "song.lyrics_added": "activity.song.lyrics_added",
+  "song.lyrics_updated": "activity.song.lyrics_updated",
+  "song.lyrics_cleared": "activity.song.lyrics_cleared",
+  "presentation.generated": "activity.presentation.generated",
+  "presentation.deleted": "activity.presentation.deleted",
 };
+
+const PRESENTATION_TYPES = ["THU_NAM", "CN"] as const;
+const GENERATION_STATUSES = ["succeeded", "failed"] as const;
+
+function isOneOf<T extends string>(options: readonly T[], value: unknown): value is T {
+  return typeof value === "string" && (options as readonly string[]).includes(value);
+}
 
 const ATTACHMENT_KEYS: Record<string, { pdf: MessageKey; image: MessageKey }> = {
   "attachment.added": { pdf: "activity.attachment.added.pdf", image: "activity.attachment.added.image" },
@@ -65,6 +77,20 @@ function changeLines(entry: AuditEntry, t: Translate) {
   }
   if (typeof fileName === "string") {
     lines.push(typeof previousFileName === "string" ? `${previousFileName} → ${fileName}` : fileName);
+  }
+  // Presentation lyrics saved: their order ("ĐK, 1, ĐK, 2") and number of slides.
+  const { sequence, slides, files } = entry.details;
+  if (typeof sequence === "string" && typeof slides === "number") {
+    lines.push(t("activity.lyricsSummary", { sequence, count: slides }));
+  }
+  // Weekly decks made: which ones, and whether each succeeded.
+  if (entry.action === "presentation.generated" && Array.isArray(files)) {
+    const parts = files.flatMap((file: { type?: unknown; status?: unknown }) =>
+      isOneOf(PRESENTATION_TYPES, file?.type) && isOneOf(GENERATION_STATUSES, file?.status)
+        ? [`${t(`presentations.type.${file.type}`)}: ${t(`presentations.status.${file.status}`)}`]
+        : [],
+    );
+    if (parts.length > 0) lines.push(parts.join(" · "));
   }
   return lines;
 }

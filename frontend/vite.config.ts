@@ -28,6 +28,15 @@ export default defineConfig({
   build: {
     target: "es2022",
     sourcemap: false,
+    rolldownOptions: {
+      output: {
+        // React, the router and TanStack Query in a file of their own: it changes less often than
+        // the app, so browsers keep it cached across updates (and no file passes 500 kB).
+        codeSplitting: {
+          groups: [{ name: "vendor", test: /[\\/]node_modules[\\/](react|react-dom|react-router|scheduler|@tanstack)[\\/]/ }],
+        },
+      },
+    },
   },
   test: {
     include: ["tests/**/*.test.ts"],
