@@ -204,8 +204,29 @@ export function LyricsEditor({ title, draft, onChange, errors, onErrorsChange, d
     else update(removeBlock(draft, block.key));
   }
 
-  const importControls = (
-    <>
+  // With no lyrics yet, the empty box below offers the import: the button at the top is shown
+  // only when there is no such box (to import again over lyrics, or after clearing saved ones).
+  const importInEmptyBox = isEmptyDraft(draft) && !hasSaved;
+  const importHelp = t("lyricsEditor.importHelp", { size: formatBytes(MAX_PPTX_BYTES, localeTag(locale)) });
+
+  function importButtonFor(variant: "primary" | "secondary") {
+    return (
+      <Button
+        ref={importButton}
+        variant={variant}
+        size="sm"
+        onClick={() => fileInput.current?.click()}
+        disabled={busy}
+        loading={importing}
+        icon={<FileUp className="size-4" aria-hidden />}
+      >
+        {importing ? t("lyricsEditor.reading") : t("lyrics.import")}
+      </Button>
+    );
+  }
+
+  return (
+    <div className="space-y-5">
       <input
         ref={fileInput}
         type="file"
@@ -218,28 +239,14 @@ export function LyricsEditor({ title, draft, onChange, errors, onErrorsChange, d
           if (file) void importFile(file);
         }}
       />
-      <Button
-        ref={importButton}
-        variant="secondary"
-        size="sm"
-        onClick={() => fileInput.current?.click()}
-        disabled={busy}
-        loading={importing}
-        icon={<FileUp className="size-4" aria-hidden />}
-      >
-        {importing ? t("lyricsEditor.reading") : t("lyrics.import")}
-      </Button>
-    </>
-  );
-
-  return (
-    <div className="space-y-5">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <p className="max-w-2xl text-sm text-stone-600">{t("lyricsEditor.help")}</p>
-        <div className="flex flex-col items-end gap-1">
-          {importControls}
-          <p className="text-xs text-stone-500">{t("lyricsEditor.importHelp", { size: formatBytes(MAX_PPTX_BYTES, localeTag(locale)) })}</p>
-        </div>
+        {importInEmptyBox ? null : (
+          <div className="flex flex-col items-end gap-1">
+            {importButtonFor("secondary")}
+            <p className="text-xs text-stone-500">{importHelp}</p>
+          </div>
+        )}
       </div>
 
       {importError ? (
@@ -277,13 +284,12 @@ export function LyricsEditor({ title, draft, onChange, errors, onErrorsChange, d
             <>
               <p className="mt-1 text-[15px] text-stone-600">{t("lyricsEditor.emptyText")}</p>
               <div className="mt-4 flex flex-wrap justify-center gap-2">
-                <Button size="sm" onClick={() => fileInput.current?.click()} disabled={busy} icon={<FileUp className="size-4" aria-hidden />}>
-                  {t("lyrics.import")}
-                </Button>
+                {importButtonFor("primary")}
                 <Button variant="secondary" size="sm" onClick={() => update(startDraft())} disabled={busy}>
                   {t("lyricsEditor.typeIn")}
                 </Button>
               </div>
+              <p className="mt-3 text-xs text-stone-500">{importHelp}</p>
             </>
           )}
         </div>

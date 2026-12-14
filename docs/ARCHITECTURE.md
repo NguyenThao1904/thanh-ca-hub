@@ -424,13 +424,14 @@ thanh-ca-hub/
 │  │  ├─ deps.py, security.py       session lookup, permissions, passwords, rate limiting
 │  │  ├─ errors.py                  error format and handlers
 │  │  ├─ routers/                   auth, songs (+ files, lyrics, export), admin, presentations
-│  │  ├─ services/                  search, songs, lyrics, presentations, categories, users, stats, export
+│  │  ├─ services/                  search, songs, lyrics, presentations, categories, users, stats, export,
+│  │  │                             catalog (CSV catalogue + lyrics of matching .pptx, `thanhca import-catalog`)
 │  │  ├─ presentation/              PowerPoint: templates, text fitting, rendering, old-deck import
 │  │  ├─ storage.py, files.py       local / S3 storage; file type detection and limits
 │  │  ├─ text.py, location.py       Vietnamese text folding; location codes and queries
 │  │  ├─ audit.py                   history entries
 │  │  ├─ sample_data.py             36 fictional songs (`thanhca seed`)
-│  │  └─ cli.py                     migrate, create-admin, seed, cleanup, backup
+│  │  └─ cli.py                     migrate, create-admin, seed, import-catalog, cleanup, backup
 │  └─ tests/                        pytest: search, songs, files, lyrics, presentations, import, permissions, …
 └─ frontend/                        React web app (Vite)
    ├─ index.html, public/           icons, manifest
@@ -495,7 +496,7 @@ thanh-ca-hub/
 | Feature | How the current design supports it |
 |---|---|
 | QR code per song / printed labels | Stable URLs `/songs/{id}` and generated location codes; add a print page that renders QR + `NL-1.01` labels |
-| Bulk Excel import | `SongInput` validation and the duplicate checks already define a valid row; the export's columns can be the template; `openpyxl` is already installed |
+| Bulk Excel import (in the web app) | `thanhca import-catalog` already reads the catalogue as CSV (`services/catalog.py`): grouping by location, `SongInput` validation, a report of skipped rows. An upload page could call the same service; `openpyxl` is already installed for reading `.xlsx` directly |
 | Duplicate detection | `title_key` / `search_text` are normalised; compare new titles against them (e.g. with `difflib` or PostgreSQL `pg_trgm`) in the add form |
 | OCR from scanned sheets | Files are in storage; a background job could propose presentation lyrics (`songs.lyrics`) for the same review as an import |
 | Search inside lyrics | Add the text of `songs.lyrics` to `search_text` in `Song.refresh_keys` and re-index |

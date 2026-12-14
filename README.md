@@ -42,6 +42,26 @@ uv run uvicorn thanhca.main:app --reload --port 8000
 The database (`backend/data/thanhca.db`) and the tables are created automatically.
 API documentation: http://localhost:8000/api/docs
 
+### Load the choir's catalogue
+
+The catalogue spreadsheet ("TỔNG DANH MỤC", saved from Excel as **CSV UTF-8**) and a folder of the
+old one-song PowerPoint files can be loaded in one go:
+
+```bash
+cd backend
+uv run thanhca import-catalog "DANH MUC BAI HAT.csv" --lyrics-dir data/song-files --replace --report data/import-report.txt
+```
+
+- Rows are grouped by location (`Thư mục.Trang`): a psalm listed once per Mass becomes one song,
+  with the Masses (`Dùng trong lễ`) in its notes. Rows whose location cannot be read, holds two
+  different songs, or uses an unknown category code are skipped and listed in the report: fix the
+  spreadsheet and run the command again without `--replace` to add them.
+- Each `.pptx` named after a song's title (`Bai ca bac ai - Minh Tam.pptx`: title, then composer)
+  fills that song's presentation lyrics, without the review of the song form: check the songs the
+  report lists in the lyrics editor. Songs that already have lyrics are never changed.
+- `--replace` first deletes every song, weekly deck and history entry (users and categories stay).
+  With SQLite a backup zip is written before anything is deleted.
+
 ### Start the web app
 
 In a second terminal:

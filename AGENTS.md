@@ -19,7 +19,7 @@ Backend (in `backend/`, with [uv](https://docs.astral.sh/uv/)):
 - `uv run uvicorn thanhca.main:app --reload --port 8000`: API on :8000
 - `uv run pytest`: tests (SQLite; set `TEST_DATABASE_URL` to also test on PostgreSQL)
 - `uv run ruff check . && uv run ruff format .`
-- `uv run thanhca migrate | create-admin | seed | cleanup | backup`
+- `uv run thanhca migrate | create-admin | seed | import-catalog | cleanup | backup`
 
 Frontend (in `frontend/`):
 

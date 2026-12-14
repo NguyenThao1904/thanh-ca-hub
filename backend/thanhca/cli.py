@@ -1,4 +1,4 @@
-"""Command line tasks: `thanhca migrate | create-admin | seed | cleanup | backup`.
+"""Command line tasks: `thanhca migrate | create-admin | seed | import-catalog | cleanup | backup`.
 
 Run them from the backend folder with `uv run thanhca ...` (they use the same
 settings as the server: environment variables or backend/.env).
@@ -78,6 +78,49 @@ def seed(settings: Settings, _args: argparse.Namespace) -> int:
     return 0
 
 
+def import_catalog(settings: Settings, args: argparse.Namespace) -> int:
+    from .services.catalog import CatalogError, read_catalog
+    from .services.catalog import import_catalog as run_import
+
+    source = Path(args.csv)
+    if not source.is_file():
+        print(f"No file at {source}.", file=sys.stderr)
+        return 1
+    try:
+        rows = read_catalog(source.read_bytes())
+    except CatalogError as error:
+        print(f"{source.name}: {error}", file=sys.stderr)
+        return 1
+    folder = Path(args.lyrics_dir) if args.lyrics_dir else None
+    if folder is not None and not folder.is_dir():
+        print(f"No folder at {folder}.", file=sys.stderr)
+        return 1
+
+    database = _database(settings)
+    run_migrations(database.engine)
+    if args.replace:
+        if settings.is_sqlite:
+            # Everything is deleted first: keep a copy to go back to.
+            if backup(settings, argparse.Namespace(output=None)) != 0:
+                return 1
+        else:
+            print("PostgreSQL: make sure you have a backup (pg_dump) before replacing the library.")
+    with database.session() as session:
+        report = run_import(session, rows, lyrics_folder=folder, replace=args.replace)
+    # The rows are gone; remove their files too.
+    create_storage(settings).delete(report.removed_files)
+
+    lines = report.lines()
+    if args.report:
+        target = Path(args.report).resolve()
+        target.write_text("\n".join(lines) + "\n", encoding="utf-8")
+        print("\n".join(line for line in lines if not line.startswith(" ")))
+        print(f"Details: {target}")
+    else:
+        print("\n".join(lines))
+    return 0
+
+
 def cleanup(settings: Settings, _args: argparse.Namespace) -> int:
     from .services.songs import purge_stale_uploads
     from .services.users import purge_expired_sessions
@@ -144,6 +187,20 @@ def main(argv: list[str] | None = None) -> int:
     admin.set_defaults(run=create_admin)
 
     commands.add_parser("seed", help="add 36 fictional sample songs (to try the app)").set_defaults(run=seed)
+    catalog = commands.add_parser(
+        "import-catalog",
+        help="add the songs of the catalogue spreadsheet (CSV UTF-8) and the lyrics of matching PowerPoint files",
+    )
+    catalog.add_argument("csv", help="the catalogue saved as 'CSV UTF-8' (Tên bài, Thư mục.Trang, Tác giả, ...)")
+    catalog.add_argument("--lyrics-dir", help="folder of one-song .pptx files, named after the songs' titles")
+    catalog.add_argument(
+        "--replace",
+        action="store_true",
+        help="first delete every song, weekly deck and history entry (SQLite: a backup is made first)",
+    )
+    catalog.add_argument("--report", help="write the full report (skipped rows, lyrics to check) to this file")
+    catalog.set_defaults(run=import_catalog)
+
     commands.add_parser("cleanup", help="remove expired sessions and unused uploads").set_defaults(run=cleanup)
 
     save = commands.add_parser("backup", help="zip the SQLite database and uploaded files")
