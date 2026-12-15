@@ -31,6 +31,7 @@ from ..models import (
     Song,
     User,
     WeeklyPresentation,
+    WeeklyPresentationSong,
     utcnow,
 )
 from ..presentation.content import SongContent, WeeklyContent, resolve_slides
@@ -74,6 +75,7 @@ def load_presentation(db: Session, presentation_id: int) -> WeeklyPresentation:
             selectinload(WeeklyPresentation.generations).selectinload(PresentationGeneration.creator),
             selectinload(WeeklyPresentation.creator),
             selectinload(WeeklyPresentation.updater),
+            selectinload(WeeklyPresentation.more_songs),
         )
         .execution_options(populate_existing=True)
     )
@@ -132,11 +134,14 @@ def generation_out(generation: PresentationGeneration, current_revision: int) ->
 
 
 def presentation_out(db: Session, presentation: WeeklyPresentation) -> WeeklyPresentationOut:
-    refs = _song_refs(db, (presentation.song_id(section) for section in SONG_SECTIONS))
+    ids = {section: presentation.song_ids(section) for section in SONG_SECTIONS}
+    refs = _song_refs(db, (song_id for section_ids in ids.values() for song_id in section_ids))
+
+    def section_refs(section: str) -> list[SongRef]:
+        return [refs[song_id] for song_id in ids[section] if song_id in refs]
 
     def ref(section: str) -> SongRef | None:
-        song_id = presentation.song_id(section)
-        return refs.get(song_id) if song_id is not None else None
+        return next(iter(section_refs(section)), None)
 
     return WeeklyPresentationOut(
         id=presentation.id,
@@ -146,7 +151,7 @@ def presentation_out(db: Session, presentation: WeeklyPresentation) -> WeeklyPre
         dap_ca_text=presentation.dap_ca_text,
         alleluia_text=presentation.alleluia_text,
         dang_le=ref("dang_le"),
-        hiep_le=ref("hiep_le"),
+        hiep_le=section_refs("hiep_le"),
         ket_le=ref("ket_le"),
         created_at=presentation.created_at,
         updated_at=presentation.updated_at,
@@ -202,32 +207,48 @@ def generation_history(db: Session, page: int, page_size: int) -> GenerationHist
 # --- Generating -------------------------------------------------------------------------
 
 
-def _songs(db: Session, values: WeeklyInput) -> dict[str, Song | None]:
-    ids = {section: getattr(values, section) for section in SONG_SECTIONS}
-    wanted = [song_id for song_id in ids.values() if song_id is not None]
+SectionSongs = dict[str, list[Song | None]]
+
+
+def _songs(db: Session, values: WeeklyInput) -> SectionSongs:
+    """The songs of each section in the order sung; None for an empty place or a deleted song."""
+    ids = {section: values.song_ids(section) for section in SONG_SECTIONS}
+    wanted = {song_id for section_ids in ids.values() for song_id in section_ids if song_id is not None}
     found = {
         song.id: song
         for song in db.scalars(
             select(Song).where(Song.id.in_(wanted)).options(undefer(Song.lyrics), undefer(Song.presentation_sequence))
         )
     }
-    return {section: found.get(song_id) if song_id is not None else None for section, song_id in ids.items()}
+    return {
+        section: [found.get(song_id) if song_id is not None else None for song_id in section_ids]
+        for section, section_ids in ids.items()
+    }
 
 
-def weekly_content(values: WeeklyInput, songs: dict[str, Song | None]) -> WeeklyContent:
+def song_field(section: str, position: int) -> str:
+    """The field of a song in the form and in error messages: "hiepLe", then "hiepLe.1", "hiepLe.2"."""
+    field = SONG_FIELDS[section]
+    return field if position == 0 else f"{field}.{position}"
+
+
+def weekly_content(values: WeeklyInput, songs: SectionSongs) -> WeeklyContent:
     """The content of both decks, or AppError(422) naming every field still to complete."""
     errors: dict[str, str] = {}
-    contents: dict[str, SongContent] = {}
+    contents: dict[str, tuple[SongContent, ...]] = {}
     for section in SONG_SECTIONS:
-        song = songs[section]
-        if song is None:
-            errors[SONG_FIELDS[section]] = "errors.songRequired"
-            continue
-        slides = resolve_slides(song.lyrics or {}, song.presentation_sequence or [])
-        if not slides:
-            errors[SONG_FIELDS[section]] = "errors.songHasNoLyrics"
-            continue
-        contents[section] = SongContent(section, song.id, song.title, song.location, tuple(slides))
+        chosen = songs[section] or [None]
+        section_contents: list[SongContent] = []
+        for position, song in enumerate(chosen):
+            if song is None:
+                errors[song_field(section, position)] = "errors.songRequired"
+                continue
+            slides = resolve_slides(song.lyrics or {}, song.presentation_sequence or [])
+            if not slides:
+                errors[song_field(section, position)] = "errors.songHasNoLyrics"
+                continue
+            section_contents.append(SongContent(section, song.id, song.title, song.location, tuple(slides)))
+        contents[section] = tuple(section_contents)
     if not values.dap_ca_text:
         errors["dapCaText"] = "errors.required"
     if not values.alleluia_text:
@@ -237,22 +258,38 @@ def weekly_content(values: WeeklyInput, songs: dict[str, Song | None]) -> Weekly
     return WeeklyContent(contents, values.dap_ca_title or "", values.dap_ca_text, values.alleluia_text)
 
 
-def _input_fields(values: WeeklyInput) -> dict[str, Any]:
+def _input_fields(content: WeeklyContent) -> dict[str, Any]:
+    """The columns of a complete week: the first song of each section, Đáp ca and Alleluia."""
     return {
-        "nhap_le_song_id": values.nhap_le,
-        "dang_le_song_id": values.dang_le,
-        "hiep_le_song_id": values.hiep_le,
-        "ket_le_song_id": values.ket_le,
-        "dap_ca_title": values.dap_ca_title or "",
-        "dap_ca_text": values.dap_ca_text,
-        "alleluia_text": values.alleluia_text,
+        **{f"{section}_song_id": content.songs[section][0].song_id for section in SONG_SECTIONS},
+        "dap_ca_title": content.psalm_reference,
+        "dap_ca_text": content.psalm_text,
+        "alleluia_text": content.alleluia_text,
     }
 
 
-def _save_input(db: Session, actor: User, presentation_id: int | None, values: WeeklyInput) -> WeeklyPresentation:
-    fields = _input_fields(values)
+def _more_songs(content: WeeklyContent) -> list[tuple[str, int, int]]:
+    """(section, position, song id) of the songs after the first one of their section."""
+    return [
+        (section, position, song.song_id)
+        for section in SONG_SECTIONS
+        for position, song in enumerate(content.songs[section])
+        if position > 0
+    ]
+
+
+def _save_input(db: Session, actor: User, presentation_id: int | None, content: WeeklyContent) -> WeeklyPresentation:
+    fields = _input_fields(content)
+    more = sorted(_more_songs(content))
+
+    def rows() -> list[WeeklyPresentationSong]:
+        return [
+            WeeklyPresentationSong(section=section, position=position, song_id=song_id)
+            for section, position, song_id in more
+        ]
+
     if presentation_id is None:
-        presentation = WeeklyPresentation(**fields, created_by=actor.id, updated_by=actor.id)
+        presentation = WeeklyPresentation(**fields, more_songs=rows(), created_by=actor.id, updated_by=actor.id)
         db.add(presentation)
         db.flush()
         return presentation
@@ -262,9 +299,16 @@ def _save_input(db: Session, actor: User, presentation_id: int | None, values: W
     presentation = db.scalar(statement)
     if presentation is None:
         raise not_found()
-    if any(getattr(presentation, name) != value for name, value in fields.items()):
+    saved_more = sorted((row.section, row.position, row.song_id) for row in presentation.more_songs)
+    fields_changed = any(getattr(presentation, name) != value for name, value in fields.items())
+    if fields_changed or saved_more != more:
         for name, value in fields.items():
             setattr(presentation, name, value)
+        if saved_more != more:
+            # Old rows go first: the new ones reuse their (section, position).
+            presentation.more_songs.clear()
+            db.flush()
+            presentation.more_songs.extend(rows())
         presentation.revision += 1
         presentation.updated_at = utcnow()
         presentation.updated_by = actor.id
@@ -272,12 +316,15 @@ def _save_input(db: Session, actor: User, presentation_id: int | None, values: W
     return presentation
 
 
-def _snapshot(values: WeeklyInput, songs: dict[str, Song | None]) -> dict[str, Any]:
+def _snapshot(values: WeeklyInput, songs: SectionSongs) -> dict[str, Any]:
     return {
         "songs": {
-            SONG_FIELDS[section]: {"id": song.id, "title": song.title, "location": song.location}
-            for section, song in songs.items()
-            if song is not None
+            SONG_FIELDS[section]: [
+                {"id": song.id, "title": song.title, "location": song.location}
+                for song in section_songs
+                if song is not None
+            ]
+            for section, section_songs in songs.items()
         },
         "dapCaTitle": values.dap_ca_title or "",
         "dapCaText": values.dap_ca_text,
@@ -285,15 +332,15 @@ def _snapshot(values: WeeklyInput, songs: dict[str, Song | None]) -> dict[str, A
     }
 
 
-def _titles(songs: dict[str, Song | None]) -> str:
-    return " · ".join(song.title for section in SONG_SECTIONS if (song := songs.get(section)) is not None)
+def _titles(songs: SectionSongs) -> str:
+    return " · ".join(song.title for section in SONG_SECTIONS for song in songs.get(section, []) if song is not None)
 
 
 def generate(db: Session, storage: Storage, settings: Settings, actor: User, body: GenerateInput) -> WeeklyPresentation:
     """Saves the week's input and generates the requested decks (THỨ NĂM first, then CN)."""
     songs = _songs(db, body)
     content = weekly_content(body, songs)
-    presentation = _save_input(db, actor, body.presentation_id, body)
+    presentation = _save_input(db, actor, body.presentation_id, content)
     snapshot = _snapshot(body, songs)
     batch = secrets.token_hex(16)
     find_asset = partial(asset_path, settings)
@@ -399,9 +446,8 @@ def zip_both(db: Session, storage: Storage, presentation_id: int) -> bytes:
 def delete_presentation(db: Session, storage: Storage, actor: User, presentation_id: int) -> None:
     presentation = load_presentation(db, presentation_id)
     keys = [generation.storage_key for generation in presentation.generations if generation.storage_key]
-    songs = {
-        section: db.get(Song, song_id) if (song_id := presentation.song_id(section)) else None
-        for section in SONG_SECTIONS
+    songs: SectionSongs = {
+        section: [db.get(Song, song_id) for song_id in presentation.song_ids(section)] for section in SONG_SECTIONS
     }
     audit.record(
         db,

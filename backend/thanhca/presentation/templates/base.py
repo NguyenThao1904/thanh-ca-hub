@@ -133,6 +133,8 @@ class PresentationTemplate:
     label_on_every_slide: bool = True
     # Vertical position of text on slides without a heading.
     body_anchor: Anchor = "middle"
+    # The separator picture also between two songs of one section (several Hiệp lễ songs).
+    separator_between_songs: bool = True
 
     # --- Geometry --------------------------------------------------------------------
 

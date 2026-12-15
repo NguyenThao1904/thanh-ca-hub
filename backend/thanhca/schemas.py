@@ -14,7 +14,7 @@ from pydantic import BaseModel, BeforeValidator, ConfigDict, Field, ValidationIn
 from pydantic.alias_generators import to_camel
 from pydantic_core import PydanticCustomError
 
-from .models import MAX_BINDERS, MAX_PAGE, MAX_SONG_NUMBER
+from .models import MAX_BINDERS, MAX_HIEP_LE_SONGS, MAX_PAGE, MAX_SONG_NUMBER
 from .security import PASSWORD_MAX, PASSWORD_MIN
 from .text import clean_line, clean_lyrics, clean_text, nfc
 
@@ -404,7 +404,23 @@ def _weekly_text(value: Any) -> str:
     return value
 
 
-SongSlot = Annotated[int | None, _whole_number(1, 2**62, "errors.invalidInput", optional=True)]
+_song_slot = _whole_number(1, 2**62, "errors.invalidInput", optional=True)
+
+
+def _song_list(value: Any) -> list[int | None]:
+    """The Hiệp lễ songs in the order they are sung. An empty place (null) is kept, so the form
+    can say which one is still to choose. A single id (the form before several songs) is one song."""
+    if value is None:
+        return []
+    if not isinstance(value, list):
+        value = [value]
+    if len(value) > MAX_HIEP_LE_SONGS:
+        raise _error("errors.invalidInput")
+    return [_song_slot.func(item) for item in value]
+
+
+SongSlot = Annotated[int | None, _song_slot]
+SongList = Annotated[list[int | None], BeforeValidator(_song_list)]
 WeeklyText = Annotated[str, BeforeValidator(_weekly_text)]
 
 
@@ -416,8 +432,15 @@ class WeeklyInput(InputModel):
     dap_ca_text: WeeklyText = ""
     alleluia_text: WeeklyText = ""
     dang_le: SongSlot = None
-    hiep_le: SongSlot = None
+    hiep_le: SongList = Field(default_factory=list)
     ket_le: SongSlot = None
+
+    def song_ids(self, section: str) -> list[int | None]:
+        """The songs of a section in the order they are sung (several only at Hiệp lễ)."""
+        value = getattr(self, section)
+        if isinstance(value, list):
+            return list(value)
+        return [] if value is None else [value]
 
 
 class GenerateInput(WeeklyInput):
@@ -468,7 +491,8 @@ class WeeklyPresentationOut(ApiModel):
     dap_ca_text: str
     alleluia_text: str
     dang_le: SongRef | None
-    hiep_le: SongRef | None
+    # In the order they are sung.
+    hiep_le: list[SongRef]
     ket_le: SongRef | None
     created_at: datetime
     updated_at: datetime
@@ -485,8 +509,9 @@ class GenerationBatch(ApiModel):
     presentation_id: int
     created_at: datetime
     created_by_name: str | None
-    # What the files were built from: {"songs": {"nhapLe": {"id", "title", "location"}, ...},
-    # "dapCaTitle", "dapCaText", "alleluiaText"}.
+    # What the files were built from: {"songs": {"nhapLe": [{"id", "title", "location"}], ...},
+    # "dapCaTitle", "dapCaText", "alleluiaText"}, each section a list in the order sung
+    # (files made before several Hiệp lễ songs were possible have one object per section).
     inputs: dict[str, Any]
     generations: list[GenerationOut]
 

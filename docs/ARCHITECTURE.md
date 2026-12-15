@@ -304,9 +304,11 @@ History entries are written by the service functions in the same transaction as 
 change is never saved without its entry (and vice versa).
 
 ### Weekly PowerPoint
-`weekly_presentations` (a week's input: four song ids, Đáp ca and Alleluia text) and
+`weekly_presentations` (a week's input: a song id per section, Đáp ca and Alleluia text),
+`weekly_presentation_songs` (the songs after the first one of a section: several Hiệp lễ songs) and
 `presentation_generations` (every generated file, with its template version and an input snapshot)
-are described in [PRESENTATIONS.md](PRESENTATIONS.md) §2 (migration `0002_presentations`).
+are described in [PRESENTATIONS.md](PRESENTATIONS.md) §2 (migrations `0002_presentations`,
+`0003_more_section_songs`).
 
 ---
 
@@ -419,7 +421,7 @@ thanh-ca-hub/
 │  │  ├─ main.py, app.py            entry point; app factory, middleware, web app serving
 │  │  ├─ config.py                  settings (environment variables / .env)
 │  │  ├─ db.py, models.py           engine, migrations runner, tables
-│  │  ├─ migrations/                Alembic (0001: schema + default categories, 0002: presentations)
+│  │  ├─ migrations/                Alembic (0001: schema + default categories, 0002: presentations, 0003: Hiệp lễ songs)
 │  │  ├─ schemas.py                 request/response shapes and validation
 │  │  ├─ deps.py, security.py       session lookup, permissions, passwords, rate limiting
 │  │  ├─ errors.py                  error format and handlers

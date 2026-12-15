@@ -1,16 +1,17 @@
 import { useQueryClient } from "@tanstack/react-query";
-import { Download, FileText, FileX, RotateCcw, Trash2, TriangleAlert } from "lucide-react";
-import { useState, type ReactNode } from "react";
+import { ArrowDown, ArrowUp, Download, FileText, FileX, Plus, RotateCcw, Trash2, TriangleAlert } from "lucide-react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { useNavigate } from "react-router";
 import { toast } from "sonner";
 import { api, errorOf, type ActionError } from "@/api/client";
 import { keys } from "@/api/queries";
-import type { GenerateInput, Generation, PresentationType, SongRef, WeeklyPresentation } from "@/api/types";
+import type { GenerateInput, Generation, PresentationType, SongRef, SongSection, WeeklyPresentation } from "@/api/types";
 import { Badge } from "@/components/ui/badge";
 import { Button, buttonClasses } from "@/components/ui/button";
 import { Card, CardHeader } from "@/components/ui/card";
 import { ConfirmDialog } from "@/components/ui/dialog";
 import { Field, FormAlert, Input, Textarea } from "@/components/ui/field";
+import { IconButton } from "@/components/ui/icon-button";
 import { LeaveDialog, useLeaveGuard } from "@/components/ui/leave-guard";
 import { formatBytes } from "@/lib/files";
 import { formatDateTime } from "@/lib/format";
@@ -19,16 +20,23 @@ import { localeTag, type MessageKey } from "@/lib/i18n/config";
 import {
   bothReady,
   emptyValues,
+  fieldElementId,
+  fieldOrder,
   fileUrl,
   hasInput,
   isSongSection,
   latestFiles,
+  MAX_SONGS,
+  moveItem,
   sameInput,
+  songField,
+  songSlot,
   valuesFrom,
   WEEKLY_ROWS,
   warningText,
   weeklyInput,
   zipUrl,
+  type SongSlot,
   type WeeklyRow,
   type WeeklyValues,
 } from "@/lib/presentations";
@@ -37,8 +45,9 @@ import { SongPicker } from "./song-picker";
 
 type Pending = PresentationType | "both" | null;
 
-/** The fields as they appear on the page (to focus the first one the server complains about). */
-const FIELD_ORDER = ["nhapLe", "dapCaTitle", "dapCaText", "alleluiaText", "dangLe", "hiepLe", "ketLe"];
+function focusLater(id: string) {
+  window.setTimeout(() => document.getElementById(id)?.focus(), 0);
+}
 
 /**
  * The week's input, always in the order of the Mass, and the three actions. Each action saves
@@ -54,6 +63,14 @@ export function WeeklyForm({ presentation }: { presentation: WeeklyPresentation 
   const [pending, setPending] = useState<Pending>(null);
   const [deleting, setDeleting] = useState<"confirm" | "deleting" | null>(null);
   const busy = pending !== null || deleting === "deleting";
+  // The field to focus after a refused request, once the form is enabled again (a disabled field
+  // cannot take the focus).
+  const focusAfterRequest = useRef<string | null>(null);
+  useEffect(() => {
+    if (busy || !focusAfterRequest.current) return;
+    document.getElementById(focusAfterRequest.current)?.focus();
+    focusAfterRequest.current = null;
+  });
 
   const changed = presentation ? !sameInput(values, presentation) : hasInput(values);
   const { blocker, allowLeave } = useLeaveGuard(changed);
@@ -67,10 +84,41 @@ export function WeeklyForm({ presentation }: { presentation: WeeklyPresentation 
     });
   }
 
-  function setSong(row: WeeklyRow, song: SongRef | null) {
-    if (!isSongSection(row)) return;
-    setValues((current) => ({ ...current, songs: { ...current.songs, [row]: song } }));
-    clearError(row);
+  function setSong(section: SongSection, index: number, song: SongRef | null) {
+    setValues((current) => ({
+      ...current,
+      songs: { ...current.songs, [section]: current.songs[section].map((slot, at) => (at === index ? { ...slot, song } : slot)) },
+    }));
+    clearError(songField(section, index));
+  }
+
+  function setSlots(section: SongSection, slots: SongSlot[]) {
+    setValues((current) => ({ ...current, songs: { ...current.songs, [section]: slots } }));
+    // The places of the section changed: messages about them may no longer match their position.
+    setErrors((current) =>
+      Object.fromEntries(Object.entries(current).filter(([field]) => field !== section && !field.startsWith(`${section}.`))),
+    );
+  }
+
+  function addSong(section: SongSection) {
+    const slots = values.songs[section];
+    if (slots.length >= MAX_SONGS[section]) return;
+    setSlots(section, [...slots, songSlot()]);
+    focusLater(fieldElementId(songField(section, slots.length)));
+  }
+
+  function removeSong(section: SongSection, index: number) {
+    setSlots(section, values.songs[section].filter((_, at) => at !== index));
+    focusLater(`${fieldElementId(section)}-add`);
+  }
+
+  function moveSong(section: SongSection, index: number, to: number) {
+    const slots = values.songs[section];
+    setSlots(section, moveItem(slots, index, to));
+    // The same button in the new place, or the other one once the song has reached the end.
+    const direction = to < index ? "up" : "down";
+    const blocked = direction === "up" ? to === 0 : to === slots.length - 1;
+    focusLater(`${fieldElementId(songField(section, to))}-${blocked ? (direction === "up" ? "down" : "up") : direction}`);
   }
 
   function setText(field: "dapCaTitle" | "dapCaText" | "alleluiaText", value: string) {
@@ -101,8 +149,8 @@ export function WeeklyForm({ presentation }: { presentation: WeeklyPresentation 
       const failure = errorOf(error);
       setFormError(failure);
       setErrors(failure.fieldErrors ?? {});
-      const first = FIELD_ORDER.find((field) => failure.fieldErrors?.[field]);
-      if (first) window.setTimeout(() => document.getElementById(`weekly-${first}`)?.focus(), 0);
+      const first = fieldOrder(values).find((field) => failure.fieldErrors?.[field]);
+      if (first) focusAfterRequest.current = fieldElementId(first);
     } finally {
       setPending(null);
     }
@@ -125,23 +173,91 @@ export function WeeklyForm({ presentation }: { presentation: WeeklyPresentation 
     }
   }
 
+  function songRow(section: SongSection) {
+    const heading = t(`presentations.section.${section}`);
+    const slots = values.songs[section];
+    const several = slots.length > 1;
+    const max = MAX_SONGS[section];
+
+    const places = slots.map((slot, index) => {
+      const field = songField(section, index);
+      const id = fieldElementId(field);
+      const label = several ? t("presentations.songNumber", { section: heading, n: index + 1 }) : heading;
+      const picker = (
+        <SongPicker
+          id={id}
+          label={label}
+          labelInput={several}
+          value={slot.song}
+          onChange={(song) => setSong(section, index, song)}
+          error={errors[field]}
+          disabled={busy}
+        />
+      );
+      if (!several) return <div key={slot.key}>{picker}</div>;
+      return (
+        <li key={slot.key} className="flex items-start gap-1.5 sm:gap-2">
+          <span aria-hidden className="mt-2.5 w-5 shrink-0 text-right text-[15px] font-semibold text-stone-500 tabular-nums">
+            {index + 1}.
+          </span>
+          <div className="min-w-0 flex-1">{picker}</div>
+          <div className="flex shrink-0 flex-col pt-0.5 sm:flex-row sm:pt-1">
+            <IconButton
+              id={`${id}-up`}
+              label={t("presentations.moveSongUp", { name: label })}
+              disabled={busy || index === 0}
+              onClick={() => moveSong(section, index, index - 1)}
+            >
+              <ArrowUp className="size-4" />
+            </IconButton>
+            <IconButton
+              id={`${id}-down`}
+              label={t("presentations.moveSongDown", { name: label })}
+              disabled={busy || index === slots.length - 1}
+              onClick={() => moveSong(section, index, index + 1)}
+            >
+              <ArrowDown className="size-4" />
+            </IconButton>
+            <IconButton label={t("presentations.removeSong", { name: label })} danger disabled={busy} onClick={() => removeSong(section, index)}>
+              <Trash2 className="size-4" />
+            </IconButton>
+          </div>
+        </li>
+      );
+    });
+
+    return (
+      // With one place, the heading labels its search box; a chosen song is a group named after the row.
+      <Row key={section} heading={heading} htmlFor={!several && !slots[0]?.song ? fieldElementId(section) : undefined}>
+        <div className="space-y-3">
+          {several ? <ol className="space-y-3">{places}</ol> : places}
+          {several ? <p className="text-sm text-stone-600">{t("presentations.songsOrder")}</p> : null}
+          {max > 1 ? (
+            slots.length < max ? (
+              <Button
+                id={`${fieldElementId(section)}-add`}
+                variant="secondary"
+                size="sm"
+                onClick={() => addSong(section)}
+                disabled={busy}
+                icon={<Plus className="size-4" aria-hidden />}
+              >
+                {t("presentations.addSong")}
+              </Button>
+            ) : (
+              <p className="text-sm text-stone-600">
+                {t("presentations.maxSongs", { max })}
+              </p>
+            )
+          ) : null}
+        </div>
+      </Row>
+    );
+  }
+
   function row(name: WeeklyRow) {
     const heading = t(`presentations.section.${name}`);
-    if (isSongSection(name)) {
-      return (
-        // The heading labels the search box; a chosen song is a group named after the row.
-        <Row key={name} heading={heading} htmlFor={values.songs[name] ? undefined : `weekly-${name}`}>
-          <SongPicker
-            id={`weekly-${name}`}
-            label={heading}
-            value={values.songs[name]}
-            onChange={(song) => setSong(name, song)}
-            error={errors[name]}
-            disabled={busy}
-          />
-        </Row>
-      );
-    }
+    if (isSongSection(name)) return songRow(name);
     if (name === "dapCa") {
       return (
         <Row key={name} heading={heading}>

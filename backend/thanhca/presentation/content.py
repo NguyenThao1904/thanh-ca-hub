@@ -36,7 +36,8 @@ class SongContent:
 
 @dataclass(frozen=True)
 class WeeklyContent:
-    songs: dict[str, SongContent]
+    # The songs of each section in the order they are sung (several only at Hiệp lễ).
+    songs: dict[str, tuple[SongContent, ...]]
     psalm_reference: str
     psalm_text: str
     alleluia_text: str

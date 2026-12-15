@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import dataclasses
 import io
 import re
 import zipfile
@@ -121,9 +122,13 @@ def song(section: str, title: str, lyrics=LYRICS, sequence=("chorus", "verse_1",
     return SongContent(section, 1, title, "NL-1.01", tuple(resolve_slides(lyrics, list(sequence))))
 
 
-def week(**songs: SongContent) -> WeeklyContent:
+def week(**songs: SongContent | tuple[SongContent, ...]) -> WeeklyContent:
+    """A week with one song per section, or the songs given (a tuple for several Hiệp lễ songs)."""
     sections = {"nhap_le": "Trời cao", "dang_le": "Lễ dâng", "hiep_le": "Để Chúa đến", "ket_le": "Ngày đó"}
-    contents = {section: songs.get(section) or song(section, title) for section, title in sections.items()}
+    contents = {}
+    for section, title in sections.items():
+        given = songs.get(section) or song(section, title)
+        contents[section] = given if isinstance(given, tuple) else (given,)
     return WeeklyContent(contents, "Tv 144", "Chúa nhân ái và từ bi.", "Alleluia! Alleluia! Lời tung hô. Alleluia!")
 
 
@@ -149,6 +154,33 @@ def test_every_template_renders_its_structure_in_liturgical_order(template):
     assert separators == template.structure.count(SEPARATOR)
     assert template.structure[0] == COVER
     assert [item for item in template.structure if item in SECTIONS] == list(SECTIONS)
+
+
+def is_separator(slide) -> bool:
+    return any(shape.shape_type == 13 for shape in slide.shapes)
+
+
+@pytest.mark.parametrize("template", TEMPLATES.values(), ids=lambda t: t.id)
+def test_several_hiep_le_songs_follow_each_other_with_the_logo_between(template):
+    communion = (song("hiep_le", "Để Chúa đến"), song("hiep_le", "Tình Chúa"), song("hiep_le", "Bánh trường sinh"))
+    prs = Presentation(io.BytesIO(render_presentation(week(hiep_le=communion), template).data))
+    one = Presentation(io.BytesIO(render_presentation(week(), template).data))
+    added = len(communion[1].slides) + len(communion[2].slides)
+    # The second and the third song, each after a separator.
+    assert len(prs.slides) == len(one.slides) + added + 2
+
+    hiep_le = [text.split(" | ")[0] for text in texts(prs) if text.startswith("HIỆP LỄ: ")]
+    assert hiep_le == ["HIỆP LỄ: ĐỂ CHÚA ĐẾN", "HIỆP LỄ: TÌNH CHÚA", "HIỆP LỄ: BÁNH TRƯỜNG SINH"]
+    starts = [index for index, text in enumerate(texts(prs)) if text.startswith("HIỆP LỄ: ")]
+    assert all(is_separator(prs.slides[start - 1]) for start in starts)
+    end_of_first = starts[0] + len(communion[0].slides) - 1
+    assert texts(prs)[end_of_first] and starts[1] == end_of_first + 2
+
+    together = dataclasses.replace(template, separator_between_songs=False)
+    prs = Presentation(io.BytesIO(render_presentation(week(hiep_le=communion), together).data))
+    assert len(prs.slides) == len(one.slides) + added
+    starts = [index for index, text in enumerate(texts(prs)) if text.startswith("HIỆP LỄ: ")]
+    assert [is_separator(prs.slides[start - 1]) for start in starts] == [True, False, False]
 
 
 def test_thursday_and_sunday_differ_only_where_the_references_differ():

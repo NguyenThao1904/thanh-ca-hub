@@ -25,14 +25,20 @@ import {
   batchKind,
   bothReady,
   emptyValues,
+  fieldElementId,
+  fieldOrder,
   hasInput,
   latestFiles,
+  moveItem,
   normalized,
   sameInput,
+  snapshotSongs,
+  songSlot,
   valuesFrom,
   WEEKLY_ROWS,
   warningText,
   weeklyInput,
+  type WeeklyValues,
 } from "@/lib/presentations";
 
 /** A song with a chorus and two verses, sung "1, ĐK, 2, ĐK". */
@@ -224,8 +230,9 @@ function generation(overrides: Partial<Generation>): Generation {
   };
 }
 
+const ref = (id: number) => ({ id, title: `Bài ${id}`, location: `NL-1.0${id}`, composer: null, hasLyrics: true });
+
 function week(generations: Generation[] = []): WeeklyPresentation {
-  const ref = (id: number) => ({ id, title: `Bài ${id}`, location: `NL-1.0${id}`, composer: null, hasLyrics: true });
   return {
     id: 7,
     revision: 1,
@@ -234,7 +241,7 @@ function week(generations: Generation[] = []): WeeklyPresentation {
     dapCaText: "Lạy Chúa,\nxin chúc tụng Chúa.",
     alleluiaText: "Alleluia, alleluia.",
     dangLe: ref(2),
-    hiepLe: ref(3),
+    hiepLe: [ref(3)],
     ketLe: ref(4),
     createdAt: "2026-12-10T10:00:00Z",
     updatedAt: "2026-12-10T10:00:00Z",
@@ -256,7 +263,33 @@ describe("weekly form", () => {
       "hiepLe",
       "ketLe",
     ]);
-    expect(weeklyInput(valuesFrom(week()))).toMatchObject({ nhapLe: 1, dangLe: 2, hiepLe: 3, ketLe: 4, dapCaTitle: "TV 144" });
+    expect(weeklyInput(valuesFrom(week()))).toMatchObject({ nhapLe: 1, dangLe: 2, hiepLe: [3], ketLe: 4, dapCaTitle: "TV 144" });
+    expect(weeklyInput(emptyValues())).toMatchObject({ nhapLe: null, hiepLe: [null], ketLe: null });
+  });
+
+  it("sends the Hiệp Lễ songs in order, empty places included, and names each place", () => {
+    const values = valuesFrom({ ...week(), hiepLe: [ref(3), ref(5)] });
+    values.songs.hiepLe.push(songSlot());
+    expect(weeklyInput(values).hiepLe).toEqual([3, 5, null]);
+    expect(fieldOrder(values)).toEqual([
+      "nhapLe",
+      "dapCaTitle",
+      "dapCaText",
+      "alleluiaText",
+      "dangLe",
+      "hiepLe",
+      "hiepLe.1",
+      "hiepLe.2",
+      "ketLe",
+    ]);
+    expect(fieldElementId("hiepLe.2")).toBe("weekly-hiepLe-2");
+    expect(fieldElementId("hiepLe")).toBe("weekly-hiepLe");
+    // Each place keeps its key (and its search box) when moved.
+    const keys = values.songs.hiepLe.map((slot) => slot.key);
+    expect(new Set(keys).size).toBe(3);
+    expect(moveItem(values.songs.hiepLe, 2, 0).map((slot) => slot.key)).toEqual([keys[2], keys[0], keys[1]]);
+    expect(moveItem([1, 2, 3], 0, 1)).toEqual([2, 1, 3]);
+    expect(moveItem([1, 2, 3], 2, 3)).toEqual([1, 2, 3]);
   });
 
   it("cleans text the way the server does", () => {
@@ -272,7 +305,14 @@ describe("weekly form", () => {
     expect(sameInput(values, saved)).toBe(true);
     expect(sameInput({ ...values, dapCaText: "Lạy Chúa,  \r\nxin chúc tụng Chúa.\n" }, saved)).toBe(true);
     expect(sameInput({ ...values, alleluiaText: "Alleluia." }, saved)).toBe(false);
-    expect(sameInput({ ...values, songs: { ...values.songs, ketLe: null } }, saved)).toBe(false);
+    expect(sameInput({ ...values, songs: { ...values.songs, ketLe: [songSlot()] } }, saved)).toBe(false);
+    // Hiệp Lễ: another song, or another order, is a change; an empty place added is not.
+    const withSong = (songs: WeeklyValues["songs"]["hiepLe"]): WeeklyValues => ({ ...values, songs: { ...values.songs, hiepLe: songs } });
+    expect(sameInput(withSong([...values.songs.hiepLe, songSlot()]), saved)).toBe(true);
+    expect(sameInput(withSong([...values.songs.hiepLe, songSlot(ref(5))]), saved)).toBe(false);
+    const two = { ...saved, hiepLe: [ref(3), ref(5)] };
+    expect(sameInput(withSong([songSlot(ref(5)), songSlot(ref(3))]), two)).toBe(false);
+    expect(sameInput(withSong([songSlot(ref(3)), songSlot(ref(5))]), two)).toBe(true);
     expect(hasInput(emptyValues())).toBe(false);
     expect(hasInput({ ...emptyValues(), alleluiaText: "  \n " })).toBe(false);
     expect(hasInput({ ...emptyValues(), dapCaTitle: "TV 22" })).toBe(true);
@@ -289,6 +329,14 @@ describe("weekly form", () => {
     expect(bothReady(week([newest[0], generation({ id: 2, current: false })]))).toBe(false);
     expect(bothReady(week([newest[0]]))).toBe(false);
     expect(bothReady(week([generation({ id: 4, presentationType: "CN", status: "failed" }), newest[1]]))).toBe(false);
+  });
+
+  it("reads the songs of a batch, also from files made before several Hiệp Lễ songs", () => {
+    const song = (id: number) => ({ id, title: `Bài ${id}`, location: "HL-1.01" });
+    expect(snapshotSongs({ songs: { hiepLe: [song(3), song(5)] } }, "hiepLe").map((item) => item.id)).toEqual([3, 5]);
+    expect(snapshotSongs({ songs: { hiepLe: song(3) } }, "hiepLe").map((item) => item.id)).toEqual([3]);
+    expect(snapshotSongs({ songs: {} }, "ketLe")).toEqual([]);
+    expect(snapshotSongs({}, "ketLe")).toEqual([]);
   });
 
   it("names what a click made", () => {

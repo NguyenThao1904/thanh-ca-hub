@@ -209,7 +209,8 @@ export type WeeklyInput = {
   dapCaText: string;
   alleluiaText: string;
   dangLe: number | null;
-  hiepLe: number | null;
+  /** In the order they are sung; null for a place still to choose (reported by the server). */
+  hiepLe: (number | null)[];
   ketLe: number | null;
 };
 
@@ -242,7 +243,8 @@ export type WeeklyPresentation = {
   dapCaText: string;
   alleluiaText: string;
   dangLe: SongRef | null;
-  hiepLe: SongRef | null;
+  /** In the order they are sung. */
+  hiepLe: SongRef[];
   ketLe: SongRef | null;
   createdAt: string;
   updatedAt: string;
@@ -252,9 +254,14 @@ export type WeeklyPresentation = {
   generations: Generation[];
 };
 
-/** What a batch of files was built from (kept as it was, even if the songs change later). */
+export type SnapshotSong = { id: number; title: string; location: string };
+
+/**
+ * What a batch of files was built from (kept as it was, even if the songs change later). Each
+ * section is a list in the order sung; files made before several Hiệp Lễ songs have one object.
+ */
 export type GenerationInputs = {
-  songs?: Partial<Record<SongSection, { id: number; title: string; location: string }>>;
+  songs?: Partial<Record<SongSection, SnapshotSong | SnapshotSong[]>>;
   dapCaTitle?: string;
   dapCaText?: string;
   alleluiaText?: string;

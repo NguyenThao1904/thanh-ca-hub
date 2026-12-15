@@ -24,6 +24,7 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { ConfirmDialog } from "@/components/ui/dialog";
 import { FieldError, Input, Textarea } from "@/components/ui/field";
+import { IconButton } from "@/components/ui/icon-button";
 import { Spinner } from "@/components/ui/spinner";
 import { checkPptx, formatBytes, MAX_PPTX_BYTES, PPTX_ACCEPT } from "@/lib/files";
 import { useI18n } from "@/lib/i18n/client";
@@ -850,35 +851,5 @@ function FitHint({ id, hint, preferredSize, updating }: { id: string; hint: Slid
           : t("lyricsEditor.fitOk", { size: hint.size })}
       {updating ? <Spinner className="size-3" /> : null}
     </p>
-  );
-}
-
-function IconButton({
-  label,
-  disabled,
-  onClick,
-  danger,
-  children,
-}: {
-  label: string;
-  disabled?: boolean;
-  onClick: () => void;
-  danger?: boolean;
-  children: ReactNode;
-}) {
-  return (
-    <button
-      type="button"
-      onClick={onClick}
-      disabled={disabled}
-      aria-label={label}
-      title={label}
-      className={cn(
-        "inline-flex size-9 items-center justify-center rounded-lg text-stone-500 transition-colors disabled:pointer-events-none disabled:opacity-30",
-        danger ? "hover:bg-red-50 hover:text-red-700" : "hover:bg-stone-100 hover:text-stone-900",
-      )}
-    >
-      {children}
-    </button>
   );
 }

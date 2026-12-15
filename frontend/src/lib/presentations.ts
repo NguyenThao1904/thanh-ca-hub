@@ -6,6 +6,7 @@ import type {
   GenerationBatch,
   PresentationType,
   PresentationWarning,
+  SnapshotSong,
   SongListItem,
   SongRef,
   SongSection,
@@ -26,24 +27,45 @@ export function isSongSection(row: WeeklyRow): row is SongSection {
   return (SONG_SECTIONS as string[]).includes(row);
 }
 
+/** How many songs a section can have: several only at Hiệp Lễ (MAX_HIEP_LE_SONGS on the server). */
+export const MAX_SONGS: Record<SongSection, number> = { nhapLe: 1, dangLe: 1, hiepLe: 5, ketLe: 1 };
+
+/** One song place of the form; the key keeps its search box in place when places are moved. */
+export type SongSlot = { key: string; song: SongRef | null };
+
+let slotCount = 0;
+
+export function songSlot(song: SongRef | null = null): SongSlot {
+  slotCount += 1;
+  return { key: `song-${slotCount}`, song };
+}
+
 export type WeeklyValues = {
-  songs: Record<SongSection, SongRef | null>;
+  /** The places of each section in the order sung: always at least one, empty or not. */
+  songs: Record<SongSection, SongSlot[]>;
   dapCaTitle: string;
   dapCaText: string;
   alleluiaText: string;
 };
 
 export function emptyValues(): WeeklyValues {
-  return { songs: { nhapLe: null, dangLe: null, hiepLe: null, ketLe: null }, dapCaTitle: "", dapCaText: "", alleluiaText: "" };
+  return {
+    songs: { nhapLe: [songSlot()], dangLe: [songSlot()], hiepLe: [songSlot()], ketLe: [songSlot()] },
+    dapCaTitle: "",
+    dapCaText: "",
+    alleluiaText: "",
+  };
 }
 
 export function valuesFrom(presentation: WeeklyPresentation): WeeklyValues {
+  const slots = (songs: SongRef[]) => (songs.length > 0 ? songs.map((song) => songSlot(song)) : [songSlot()]);
+  const one = (song: SongRef | null) => slots(song ? [song] : []);
   return {
     songs: {
-      nhapLe: presentation.nhapLe,
-      dangLe: presentation.dangLe,
-      hiepLe: presentation.hiepLe,
-      ketLe: presentation.ketLe,
+      nhapLe: one(presentation.nhapLe),
+      dangLe: one(presentation.dangLe),
+      hiepLe: slots(presentation.hiepLe),
+      ketLe: one(presentation.ketLe),
     },
     dapCaTitle: presentation.dapCaTitle,
     dapCaText: presentation.dapCaText,
@@ -52,15 +74,55 @@ export function valuesFrom(presentation: WeeklyPresentation): WeeklyValues {
 }
 
 export function weeklyInput(values: WeeklyValues): WeeklyInput {
+  const first = (section: SongSection) => values.songs[section][0]?.song?.id ?? null;
   return {
-    nhapLe: values.songs.nhapLe?.id ?? null,
+    nhapLe: first("nhapLe"),
     dapCaTitle: values.dapCaTitle,
     dapCaText: values.dapCaText,
     alleluiaText: values.alleluiaText,
-    dangLe: values.songs.dangLe?.id ?? null,
-    hiepLe: values.songs.hiepLe?.id ?? null,
-    ketLe: values.songs.ketLe?.id ?? null,
+    dangLe: first("dangLe"),
+    hiepLe: values.songs.hiepLe.map((slot) => slot.song?.id ?? null),
+    ketLe: first("ketLe"),
   };
+}
+
+/** The ids of the songs chosen in a section, in order (empty places left out). */
+export function chosenIds(slots: SongSlot[]): number[] {
+  return slots.flatMap((slot) => (slot.song ? [slot.song.id] : []));
+}
+
+/** The field of a song place, as in the server's messages: "hiepLe", then "hiepLe.1", "hiepLe.2". */
+export function songField(section: SongSection, index: number) {
+  return index === 0 ? section : `${section}.${index}`;
+}
+
+/** The id of the element of a field on the page ("hiepLe.1" is #weekly-hiepLe-1). */
+export function fieldElementId(field: string) {
+  return `weekly-${field.replace(/\./g, "-")}`;
+}
+
+/** Every field of the form in the order shown (to focus the first one the server complains about). */
+export function fieldOrder(values: WeeklyValues): string[] {
+  return WEEKLY_ROWS.flatMap((row) => {
+    if (isSongSection(row)) return values.songs[row].map((_, index) => songField(row, index));
+    return row === "dapCa" ? ["dapCaTitle", "dapCaText"] : ["alleluiaText"];
+  });
+}
+
+/** The list with one item moved from one position to another. */
+export function moveItem<T>(items: T[], from: number, to: number): T[] {
+  if (from === to || to < 0 || to >= items.length) return items;
+  const next = [...items];
+  const [item] = next.splice(from, 1);
+  next.splice(to, 0, item);
+  return next;
+}
+
+/** The songs a batch of files was built from, per section in order (old batches have one per section). */
+export function snapshotSongs(inputs: GenerationBatch["inputs"], section: SongSection): SnapshotSong[] {
+  const value = inputs.songs?.[section];
+  if (!value) return [];
+  return Array.isArray(value) ? value : [value];
 }
 
 export function songRef(song: Pick<SongListItem, "id" | "title" | "location" | "composer" | "hasLyrics">): SongRef {
@@ -92,7 +154,7 @@ export function normalized(text: string) {
 /** Something was chosen or typed (a new week then has input to lose). */
 export function hasInput(values: WeeklyValues) {
   return (
-    SONG_SECTIONS.some((section) => values.songs[section] !== null) ||
+    SONG_SECTIONS.some((section) => chosenIds(values.songs[section]).length > 0) ||
     [values.dapCaTitle, values.dapCaText, values.alleluiaText].some((text) => normalized(text) !== "")
   );
 }
@@ -101,7 +163,7 @@ export function hasInput(values: WeeklyValues) {
 export function sameInput(values: WeeklyValues, presentation: WeeklyPresentation) {
   const saved = valuesFrom(presentation);
   return (
-    SONG_SECTIONS.every((section) => (values.songs[section]?.id ?? null) === (saved.songs[section]?.id ?? null)) &&
+    SONG_SECTIONS.every((section) => chosenIds(values.songs[section]).join() === chosenIds(saved.songs[section]).join()) &&
     normalized(values.dapCaTitle).replace(/\n/g, " ") === normalized(saved.dapCaTitle) &&
     normalized(values.dapCaText) === normalized(saved.dapCaText) &&
     normalized(values.alleluiaText) === normalized(saved.alleluiaText)

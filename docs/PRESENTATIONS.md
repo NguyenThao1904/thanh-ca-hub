@@ -32,7 +32,7 @@ Three layers that do not know about each other's internals:
 | Layer | What it holds | Where |
 |---|---|---|
 | **Song library** | Songs, with optional *presentation lyrics*: verses and chorus as slides, and the order to sing them | `songs.lyrics`, `songs.presentation_sequence` |
-| **Weekly input** | Which song is sung at Nhập lễ, Dâng lễ, Hiệp lễ, Kết lễ (by id, never a copy of the lyrics), plus the Đáp ca and Alleluia text typed for that week | `weekly_presentations` |
+| **Weekly input** | Which song is sung at Nhập lễ, Dâng lễ, Hiệp lễ (one or several), Kết lễ (by id, never a copy of the lyrics), plus the Đáp ca and Alleluia text typed for that week | `weekly_presentations`, `weekly_presentation_songs` |
 | **Rendering** | Templates (configuration) and one engine that turns *content* into an editable .pptx | `thanhca/presentation/` |
 
 Backend modules (Python, like the rest of the server):
@@ -84,6 +84,18 @@ The song list only needs to know *whether* lyrics exist ("✓ Có dữ liệu tr
 | `revision` | int | +1 on every change; tells which generated files match the current input |
 | `created_at/by`, `updated_at/by` | | like songs |
 
+**`weekly_presentation_songs`**: the songs sung after the first one of a section (Hiệp lễ can have
+up to 5 songs; the first stays in `hiep_le_song_id`). Added by migration 0003, which only creates
+this table.
+
+| Column | Type | Notes |
+|---|---|---|
+| `id` | bigint PK | |
+| `presentation_id` | FK → weekly_presentations, `ON DELETE CASCADE` | |
+| `section` | varchar(10) | `hiep_le` (check constraint allows any song section, so another section can get the option without a database change) |
+| `position` | int ≥ 1 | 1 for the second song, 2 for the third…; unique with `presentation_id`, `section` |
+| `song_id` | FK → songs, `ON DELETE CASCADE` | a deleted song leaves the list |
+
 **`presentation_generations`**: the generation history, one row per file attempt.
 
 | Column | Type | Notes |
@@ -100,7 +112,7 @@ The song list only needs to know *whether* lyrics exist ("✓ Có dữ liệu tr
 | `size_bytes`, `slide_count` | int, nullable | |
 | `warnings` | JSON list | e.g. a slide that had to be split |
 | `error_message` | varchar(200), nullable | translation key of the failure |
-| `inputs` | JSON | snapshot of the input used (song ids, titles, locations, texts), so history stays readable after edits |
+| `inputs` | JSON | snapshot of the input used (song ids, titles, locations, texts), so history stays readable after edits; each section's songs are a list in the order sung (files made before several Hiệp lễ songs have one object per section) |
 | `created_at`, `created_by` | | |
 
 ## 3. Song lyric data model
@@ -222,7 +234,9 @@ Nhập Lễ    [ search song… ]  → TRỜI CAO · NL-1.03 · Lm. … · ✓ C
 Đáp Ca     Tham chiếu [ Tv 144 ]   Lời đáp [ multi-line ]
 Alleluia   [ multi-line ]
 Dâng Lễ    [ search song… ]
-Hiệp Lễ    [ search song… ]
+Hiệp Lễ    1. [ search song… ]  [↑] [↓] [🗑]
+           2. [ search song… ]  [↑] [↓] [🗑]
+           [ + Thêm bài hát ]
 Kết Lễ     [ search song… ]
 
 [ Tạo slide thứ 5 ]   [ Tạo slide CN ]   [ Tạo cả 2 ]
@@ -233,6 +247,10 @@ Kết Lễ     [ search song… ]
 - **Song picker**: type a title, location code (`NL-1.03`), composer or first sentence; results
   show title, location, composer and the presentation-data badge. Search uses the existing song
   search, so accents are optional.
+- **Several Hiệp lễ songs**: **[ Thêm bài hát ]** adds a place (5 at most). With more than one,
+  each place is numbered and can be moved up or down or removed; the decks show them in that
+  order, each with its own `HIỆP LỄ: …` heading and the logo slide between them. An empty place
+  that was added is reported on its own when generating ("Chọn một bài hát.").
 - **A song without data** can be selected (no crash). It shows "Bài hát này chưa có dữ liệu trình
   chiếu." and, for admins, **[ Nhập dữ liệu PowerPoint ]** and **[ Chỉnh sửa lời trình chiếu ]**
   (open the song's editor in a new tab; coming back refreshes the badge). Generation is blocked
@@ -255,9 +273,11 @@ Kết Lễ     [ search song… ]
 ```
 POST /api/presentations/generate
 {"presentationId": null, "nhapLe": 12, "dapCaTitle": "Tv 144", "dapCaText": "…",
- "alleluiaText": "…", "dangLe": 31, "hiepLe": 40, "ketLe": 7, "types": ["THU_NAM", "CN"]}
-  1. load the four songs once; check the input is complete (4 songs with lyrics, Đáp ca text,
-     Alleluia text) → 422 with field errors, nothing saved
+ "alleluiaText": "…", "dangLe": 31, "hiepLe": [40, 52], "ketLe": 7, "types": ["THU_NAM", "CN"]}
+  1. load the songs once; check the input is complete (a song with lyrics in every section and in
+     every Hiệp lễ place, Đáp ca text, Alleluia text) → 422 with field errors, nothing saved.
+     Hiệp lễ is a list in the order sung (a single id is still accepted); a problem with its
+     second song is reported on "hiepLe.1", the third on "hiepLe.2"
   2. WeeklyContent: slides resolved from each song's sequence
   3. save the input: a new week when presentationId is null, otherwise revision + 1 if it changed
   4. for each requested template, independently:
@@ -288,6 +308,8 @@ The engine (`render.py`), shared by both templates:
   creates slides for each item.
 - **Song sections**: the first slide carries the heading `NHẬP LỄ: TRỜI CAO` (yellow, bold, 40 pt,
   shrinking to 28 pt only if needed to stay on one line); every saved slide becomes one slide.
+  Several Hiệp lễ songs follow each other, each with its own heading, with the separator picture
+  between them (`separator_between_songs` in the template; `False` puts them back to back).
 - **Đáp ca**: heading `ĐÁP CA: TV 144`, then the response. **Alleluia**: the text as typed, the
   word "Alleluia" highlighted in yellow as in the reference.
 - **Fitting** (`fit.py`): each text is tried at 80, 78, 76, 74, 72 pt; the largest size at which

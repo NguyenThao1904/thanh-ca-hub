@@ -417,7 +417,10 @@ class _Builder:
             elif item == SEPARATOR:
                 self.separator()
             elif item in SONG_SECTIONS:
-                self.song(content.songs[item])
+                for position, song in enumerate(content.songs[item]):
+                    if position > 0 and self.template.separator_between_songs:
+                        self.separator()
+                    self.song(song)
             elif item == "dap_ca":
                 self.psalm(content)
             elif item == "alleluia":

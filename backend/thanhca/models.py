@@ -277,9 +277,16 @@ def _song_slot() -> Mapped[int | None]:
     return mapped_column(BigId, ForeignKey("songs.id", ondelete="SET NULL"), index=True)
 
 
+# How many songs the week can have at Hiệp lễ (sung one after the other).
+MAX_HIEP_LE_SONGS = 5
+
+
 class WeeklyPresentation(Base):
     """One week's input for the PowerPoint decks: the songs (by id, never a copy of their lyrics)
-    and the Đáp ca and Alleluia text typed for that week."""
+    and the Đáp ca and Alleluia text typed for that week.
+
+    Each song section has its first song in its own column; the songs sung after it (Hiệp lễ can
+    have several) are rows of weekly_presentation_songs."""
 
     __tablename__ = "weekly_presentations"
     __table_args__ = (CheckConstraint("revision >= 1", name="revision"), {"sqlite_autoincrement": True})
@@ -307,9 +314,44 @@ class WeeklyPresentation(Base):
         passive_deletes=True,
         order_by="PresentationGeneration.id.desc()",
     )
+    more_songs: Mapped[list[WeeklyPresentationSong]] = relationship(
+        cascade="all, delete-orphan",
+        passive_deletes=True,
+        order_by=lambda: [WeeklyPresentationSong.section, WeeklyPresentationSong.position],
+    )
 
     def song_id(self, section: str) -> int | None:
+        """The first song of a section."""
         return getattr(self, f"{section}_song_id")
+
+    def song_ids(self, section: str) -> list[int]:
+        """Every song of a section, in the order they are sung (deleted songs left out)."""
+        more = (row.song_id for row in self.more_songs if row.section == section)
+        return [song_id for song_id in (self.song_id(section), *more) if song_id is not None]
+
+
+class WeeklyPresentationSong(Base):
+    """A song sung after the first one of its section, e.g. the second Hiệp lễ song.
+
+    Only Hiệp lễ offers more songs in the form; the table takes any song section, so another
+    section can get the option without a database change.
+    """
+
+    __tablename__ = "weekly_presentation_songs"
+    __table_args__ = (
+        UniqueConstraint("presentation_id", "section", "position"),
+        CheckConstraint("section in ('nhap_le', 'dang_le', 'hiep_le', 'ket_le')", name="section"),
+        CheckConstraint("position >= 1", name="position"),
+        {"sqlite_autoincrement": True},
+    )
+
+    id: Mapped[int] = mapped_column(BigId, primary_key=True)
+    presentation_id: Mapped[int] = mapped_column(BigId, ForeignKey("weekly_presentations.id", ondelete="CASCADE"))
+    section: Mapped[str] = mapped_column(String(10))
+    # 1 for the second song of the section, 2 for the third, ...
+    position: Mapped[int]
+    # A deleted song leaves the list (the first song of a section leaves its slot empty instead).
+    song_id: Mapped[int] = mapped_column(BigId, ForeignKey("songs.id", ondelete="CASCADE"), index=True)
 
 
 class PresentationGeneration(Base):

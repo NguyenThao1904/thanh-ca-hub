@@ -9,7 +9,7 @@ import { LoadError } from "@/components/ui/query-state";
 import { Skeleton } from "@/components/ui/skeleton";
 import { formatDateTime } from "@/lib/format";
 import { useI18n } from "@/lib/i18n/client";
-import { batchKind, fileUrl, SONG_SECTIONS } from "@/lib/presentations";
+import { batchKind, fileUrl, snapshotSongs, SONG_SECTIONS } from "@/lib/presentations";
 import { cn } from "@/lib/utils";
 
 const PAGE_SIZE = 20;
@@ -62,7 +62,7 @@ export function GenerationHistory({
 
 function BatchRow({ batch, current }: { batch: GenerationBatch; current: boolean }) {
   const { t, locale } = useI18n();
-  const songs = SONG_SECTIONS.flatMap((section) => batch.inputs.songs?.[section]?.title ?? []);
+  const songs = SONG_SECTIONS.flatMap((section) => snapshotSongs(batch.inputs, section).map((song) => song.title));
 
   return (
     <li className={cn("space-y-2 px-5 py-4", current && "bg-brand-50/50")}>

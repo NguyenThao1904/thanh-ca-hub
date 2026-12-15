@@ -24,7 +24,10 @@ function useDebounced(value: string, delay: number) {
 
 type Props = {
   id: string;
+  /** Names the song in buttons and lists ("Hiệp Lễ", "Hiệp Lễ – bài 2"). */
   label: string;
+  /** The search box has no <label> of its own (a section with several songs): name it with label. */
+  labelInput?: boolean;
   value: SongRef | null;
   onChange: (song: SongRef | null) => void;
   /** A message key from the server, e.g. errors.songRequired. */
@@ -37,7 +40,7 @@ type Props = {
  * sentence, with the existing search (accents optional). A song without presentation data can
  * be chosen; it then shows what is missing, and for admins where to add it.
  */
-export function SongPicker({ id, label, value, onChange, error, disabled }: Props) {
+export function SongPicker({ id, label, labelInput, value, onChange, error, disabled }: Props) {
   const { t } = useI18n();
   const inputRef = useRef<HTMLInputElement>(null);
   const listId = useId();
@@ -173,6 +176,7 @@ export function SongPicker({ id, label, value, onChange, error, disabled }: Prop
           aria-expanded={expanded}
           aria-controls={listId}
           aria-autocomplete="list"
+          aria-label={labelInput ? label : undefined}
           aria-activedescendant={expanded && items[active] ? `${listId}-${items[active].id}` : undefined}
           aria-invalid={error ? true : undefined}
           aria-describedby={error ? `${id}-error` : undefined}

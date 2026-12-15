@@ -9,7 +9,7 @@ import pytest
 from pptx import Presentation
 from sqlalchemy import func, select
 
-from thanhca.models import AuditLog, Song, WeeklyPresentation
+from thanhca.models import AuditLog, Song, WeeklyPresentation, WeeklyPresentationSong
 from thanhca.services import presentations as service
 
 from helpers import error_of
@@ -35,6 +35,24 @@ def week_songs(app, admin, sample_songs) -> dict[str, int]:
     for index, song in enumerate(ids):
         assert admin.put(f"/api/songs/{song}/lyrics", json=lyrics_for(f"Bài {index + 1}")).status_code == 200
     return dict(zip(SECTIONS, ids, strict=True))
+
+
+@pytest.fixture
+def communion_songs(app, admin, week_songs) -> list[int]:
+    """Two more songs with presentation lyrics, to sing after the first Hiệp lễ song."""
+    with app.state.db.session() as session:
+        ids = list(
+            session.scalars(select(Song.id).where(Song.id.not_in(week_songs.values())).order_by(Song.id).limit(2))
+        )
+    for index, song in enumerate(ids):
+        assert admin.put(f"/api/songs/{song}/lyrics", json=lyrics_for(f"Hiệp {index + 2}")).status_code == 200
+    return ids
+
+
+def more_song_rows(app) -> list[tuple[int, str, int, int]]:
+    with app.state.db.session() as session:
+        rows = session.scalars(select(WeeklyPresentationSong).order_by(WeeklyPresentationSong.id))
+        return [(row.presentation_id, row.section, row.position, row.song_id) for row in rows]
 
 
 def week_input(songs: dict[str, int], **overrides) -> dict:
@@ -72,6 +90,7 @@ def test_generating_both_decks_from_one_input(app, admin, week_songs):
     assert week["revision"] == 1
     assert week["nhapLe"]["id"] == week_songs["nhapLe"]
     assert week["nhapLe"]["hasLyrics"] is True
+    assert [song["id"] for song in week["hiepLe"]] == [week_songs["hiepLe"]]
     assert week["dapCaTitle"] == "Tv 144"
 
     # Newest first: CN was generated after THỨ NĂM, in one batch.
@@ -224,7 +243,7 @@ def test_history_lists_each_click_once(app, admin, week_songs):
     assert [g["presentationType"] for g in oldest["generations"]] == ["THU_NAM", "CN"]
     assert oldest["presentationId"] == first["id"]
     assert oldest["createdByName"] == "Anna Admin"
-    assert oldest["inputs"]["songs"]["nhapLe"]["id"] == week_songs["nhapLe"]
+    assert [song["id"] for song in oldest["inputs"]["songs"]["nhapLe"]] == [week_songs["nhapLe"]]
     assert oldest["inputs"]["dapCaTitle"] == "Tv 144"
 
     page = admin.get("/api/presentations/history", params={"page": 2, "pageSize": 1}).json()
@@ -238,17 +257,111 @@ def test_a_deleted_song_leaves_its_slot_empty_but_history_keeps_its_title(app, a
     reloaded = admin.get(f"/api/presentations/{week['id']}").json()
     assert reloaded["ketLe"] is None
     history = admin.get("/api/presentations/history").json()
-    assert history["items"][0]["inputs"]["songs"]["ketLe"]["title"] == title
+    assert history["items"][0]["inputs"]["songs"]["ketLe"][0]["title"] == title
 
 
-def test_deleting_a_week_removes_its_files(app, admin, week_songs):
-    week = generate(admin, week_songs, ["THU_NAM", "CN"]).json()
+def test_hiep_le_can_have_several_songs_sung_in_order(app, admin, week_songs, communion_songs):
+    communion = [week_songs["hiepLe"], *communion_songs]
+    week = generate(admin, week_songs, ["THU_NAM", "CN"], hiepLe=communion).json()
+    assert [song["id"] for song in week["hiepLe"]] == communion
+    assert more_song_rows(app) == [(week["id"], "hiep_le", 1, communion[1]), (week["id"], "hiep_le", 2, communion[2])]
+
+    cn, thu_nam = week["generations"]
+    # Two more songs of 4 slides each, each after a separator.
+    assert thu_nam["slideCount"] == 1 + 4 * 4 + 1 + 1 + 4 + 2 * (4 + 1)
+    assert cn["slideCount"] == thu_nam["slideCount"] + 1
+    texts = slide_texts(deck(admin, week["id"], thu_nam))
+    headings = [text.split(" | ")[0] for text in texts if text.startswith("HIỆP LỄ: ")]
+    titles = [song["title"].upper() for song in week["hiepLe"]]
+    assert headings == [f"HIỆP LỄ: {title}" for title in titles]
+    assert texts[texts.index(f"{headings[1]} | ĐK: Hiệp 2 điệp khúc") - 1] == ""  # the separator
+    assert texts[-4].startswith("KẾT LỄ: ")  # Kết lễ still comes last
+
+    history = admin.get("/api/presentations/history").json()
+    assert [song["id"] for song in history["items"][0]["inputs"]["songs"]["hiepLe"]] == communion
+    with app.state.db.session() as session:
+        summary = session.scalar(select(AuditLog.summary).where(AuditLog.action == "presentation.generated"))
+    assert [song["title"] for song in week["hiepLe"]] == summary.split(" · ")[2:5]
+
+
+def test_only_a_change_of_the_hiep_le_songs_is_a_new_revision(app, admin, week_songs, communion_songs):
+    first, second = week_songs["hiepLe"], communion_songs[0]
+    week = generate(admin, week_songs, ["THU_NAM"], hiepLe=[first, second]).json()
+    same = generate(admin, week_songs, ["CN"], presentation_id=week["id"], hiepLe=[first, second]).json()
+    assert same["revision"] == 1
+
+    swapped = generate(admin, week_songs, ["THU_NAM"], presentation_id=week["id"], hiepLe=[second, first]).json()
+    assert swapped["revision"] == 2
+    assert [song["id"] for song in swapped["hiepLe"]] == [second, first]
+    assert [g["current"] for g in swapped["generations"]] == [True, False, False]
+
+    third = communion_songs[1]
+    replaced = generate(admin, week_songs, ["THU_NAM"], presentation_id=week["id"], hiepLe=[second, third]).json()
+    assert replaced["revision"] == 3
+    assert more_song_rows(app) == [(week["id"], "hiep_le", 1, third)]
+
+    one = generate(admin, week_songs, ["THU_NAM"], presentation_id=week["id"], hiepLe=[second]).json()
+    assert one["revision"] == 4
+    assert [song["id"] for song in one["hiepLe"]] == [second]
+    assert more_song_rows(app) == []
+
+
+def test_each_hiep_le_song_is_checked_on_its_own(app, admin, week_songs, communion_songs):
+    with app.state.db.session() as session:
+        without_lyrics = session.scalar(
+            select(Song.id).where(Song.id.not_in([*week_songs.values(), *communion_songs])).limit(1)
+        )
+    response = generate(admin, week_songs, ["THU_NAM"], hiepLe=[communion_songs[0], None, without_lyrics])
+    assert response.status_code == 422
+    assert error_of(response)["fieldErrors"] == {
+        "hiepLe.1": "errors.songRequired",
+        "hiepLe.2": "errors.songHasNoLyrics",
+    }
+    assert error_of(generate(admin, week_songs, ["THU_NAM"], hiepLe=[]))["fieldErrors"] == {
+        "hiepLe": "errors.songRequired"
+    }
+    assert error_of(generate(admin, week_songs, ["THU_NAM"], hiepLe=[None, communion_songs[0]]))["fieldErrors"] == {
+        "hiepLe": "errors.songRequired"
+    }
+    with app.state.db.session() as session:
+        assert session.scalar(select(func.count()).select_from(WeeklyPresentation)) == 0
+
+
+def test_hiep_le_songs_are_limited_and_one_id_is_still_accepted(app, admin, week_songs, communion_songs):
+    too_many = [week_songs["hiepLe"], *communion_songs] * 2
+    response = generate(admin, week_songs, ["THU_NAM"], hiepLe=too_many)
+    assert response.status_code == 422
+    assert error_of(response)["fieldErrors"] == {"hiepLe": "errors.invalidInput"}
+    assert generate(admin, week_songs, ["THU_NAM"], hiepLe=["x"]).status_code == 422
+
+    # The form as it was before several songs: one id.
+    week = generate(admin, week_songs, ["THU_NAM"], hiepLe=communion_songs[0]).json()
+    assert [song["id"] for song in week["hiepLe"]] == [communion_songs[0]]
+
+
+def test_a_deleted_hiep_le_song_leaves_the_list(app, admin, week_songs, communion_songs):
+    communion = [week_songs["hiepLe"], *communion_songs]
+    week = generate(admin, week_songs, ["THU_NAM"], hiepLe=communion).json()
+    assert admin.delete(f"/api/songs/{communion[1]}").status_code == 204
+    reloaded = admin.get(f"/api/presentations/{week['id']}").json()
+    assert [song["id"] for song in reloaded["hiepLe"]] == [communion[0], communion[2]]
+    assert admin.delete(f"/api/songs/{communion[0]}").status_code == 204
+    reloaded = admin.get(f"/api/presentations/{week['id']}").json()
+    assert [song["id"] for song in reloaded["hiepLe"]] == [communion[2]]
+    history = admin.get("/api/presentations/history").json()
+    assert [song["id"] for song in history["items"][0]["inputs"]["songs"]["hiepLe"]] == communion
+
+
+def test_deleting_a_week_removes_its_files(app, admin, week_songs, communion_songs):
+    week = generate(admin, week_songs, ["THU_NAM", "CN"], hiepLe=[week_songs["hiepLe"], *communion_songs]).json()
+    assert len(more_song_rows(app)) == 2
     files = list((app.state.settings.uploads_dir / "presentations").glob("*.pptx"))
     assert len(files) == 2
     assert admin.delete(f"/api/presentations/{week['id']}").status_code == 204
     assert not any(path.exists() for path in files)
     assert admin.get(f"/api/presentations/{week['id']}").status_code == 404
     assert admin.get("/api/presentations/history").json()["total"] == 0
+    assert more_song_rows(app) == []
     with app.state.db.session() as session:
         assert list(session.scalars(select(AuditLog.action).where(AuditLog.entity_type == "presentation"))) == [
             "presentation.generated",
