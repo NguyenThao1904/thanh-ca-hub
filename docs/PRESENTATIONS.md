@@ -75,7 +75,8 @@ One migration (`0002_presentations`), no change to existing data:
 The song list only needs to know *whether* lyrics exist ("✓ Có dữ liệu trình chiếu"), which is
 `lyrics IS NOT NULL`. The text is not added to the search index (search stays as it is).
 
-**`weekly_presentations`**: one row per weekly input.
+**`weekly_presentations`**: one row per weekly input. A draft ("Lưu nháp") is a row whose input
+may be incomplete (any song slot or text empty); it is checked when a deck is made from it.
 
 | Column | Type | Notes |
 |---|---|---|
@@ -85,6 +86,9 @@ The song list only needs to know *whether* lyrics exist ("✓ Có dữ liệu tr
 | `dap_ca_text` | text | the response, as typed |
 | `alleluia_text` | text | as typed |
 | `revision` | int | +1 on every change; tells which generated files match the current input |
+| `presentation_type` | `THU_NAM` \| `CN`, nullable | the deck last made or saved with the draft (check constraint); null for weeks saved before drafts |
+| `file_name` | varchar(100), nullable | its file name without `.pptx`; null for the usual name |
+| `cover_image_id` | int, nullable, indexed | its first-slide picture. No foreign key: SQLite cannot add one to an existing table without rebuilding it, which would delete the rows referring to the week (migration `0005_presentation_drafts`); pictures are only deleted when no week and no file uses them |
 | `created_at/by`, `updated_at/by` | | like songs |
 
 **`weekly_presentation_songs`**: the songs sung after the first one of a section (Hiệp lễ can have
@@ -129,9 +133,9 @@ this table.
 | `width`, `height`, `size_bytes` | | of the stored picture |
 | `created_at`, `created_by` | FK → users, `ON DELETE SET NULL` | |
 
-A picture is stored as soon as it is chosen (so the form can show it), and used by the next click.
-Pictures no file refers to are removed after a day by `thanhca cleanup` (the form was left), and
-with the week when it is deleted, unless another week's file uses them.
+A picture is stored as soon as it is chosen (so the form can show it), and kept once a deck or a
+draft uses it. Pictures no file and no week refers to are removed after a day by `thanhca cleanup`
+(the form was left), and with the week when it is deleted, unless another week or file uses them.
 
 ## 3. Song lyric data model
 
@@ -248,6 +252,10 @@ The **editor** itself (also used without any import):
 Page **Tạo PowerPoint** (`/presentations`, admins only; menu item under Admin):
 
 ```
+BẢN NHÁP (only when there are drafts other than the week open)
+  Thứ Năm  CN Lễ Lá.pptx  [Đã sửa sau khi tạo tệp]      [ Tiếp tục soạn ] [🗑]
+  Chúa Là Mục Tử · …   Lưu 13:38 16 thg 12, 2026 · Admin
+─────────────────────────────────────────────────────────────
 Nhập Lễ    [ search song… ]  → TRỜI CAO · NL-1.03 · Lm. … · ✓ Có dữ liệu trình chiếu
 Đáp Ca     Tham chiếu [ Tv 144 ]   Lời đáp [ multi-line ]
 Alleluia   [ multi-line ]
@@ -263,7 +271,8 @@ Tên tệp        [ THỨ 5           ].pptx
 Hình slide đầu ┌────────16:9 preview────────┐  [ Chọn hình ] / [ Đổi hình ] [ Bỏ hình ]
                └────────────────────────────┘
 
-[ Tạo PowerPoint ]
+[ Tạo PowerPoint ]  [ Lưu nháp ]
+Đã tự động lưu nháp lúc 13:38.
 ```
 
 - Fields are always in liturgical order. Nothing about the week (Tuần, Mùa, Năm, Chúa Nhật) is
@@ -275,7 +284,20 @@ Hình slide đầu ┌────────16:9 preview───────�
   it upright, crops its middle to 16:9, scales it to 2560 px wide at most and keeps it as JPEG;
   the preview shows the first slide as it will look (the Thursday title over the picture, or the
   picture alone for Sunday). The picture stays when the day is changed.
-- A saved week opens with the settings of its last file (day, name, picture).
+- A saved week opens with the deck it was last made or saved with (day, name, picture; for a week
+  saved before drafts, those of its last file).
+- **Lưu nháp** saves the week as it is, complete or not, with the deck set up, and builds nothing
+  (empty places are not kept). A new week gets its address (`/presentations/:id`) and the form
+  goes on as it was. The form also saves the draft **on its own**: when the admin goes to another
+  page (the page changes once it is saved; if saving fails, the admin chooses to stay or leave),
+  and after **3 minutes** without anything typed, clicked or scrolled (once per pause). Saving
+  never disables the fields. A new week needs something chosen or typed, a picture or a name of
+  its own before it is worth a draft; closing or reloading the tab still gets the browser's
+  warning.
+- **Bản nháp** above the form: the weeks whose input, as saved, has no file made from it (new
+  weeks, and weeks changed since their files, marked "Đã sửa sau khi tạo tệp"), most recently
+  saved first, 20 at most: their day, typed file name, songs, when and by whom. **[ Tiếp tục soạn ]**
+  opens one; **[🗑]** deletes it (and its files, for a week that has some), after asking.
 - **Song picker**: type a title, location code (`NL-1.03`), composer or first sentence; results
   show title, location, composer and the presentation-data badge. Search uses the existing song
   search, so accents are optional.
@@ -292,9 +314,8 @@ Hình slide đầu ┌────────16:9 preview───────�
   appear under the form, the newest file of each day: slide count, size, warnings,
   **[ Tải xuống ]**, or the error with **[ Thử lại ]** (makes that file again with its own day,
   name and picture).
-- Changing the input after generating shows a notice, and a file made before the change is marked
-  "Tạo từ dữ liệu cũ" once the other one is made again. Leaving the page with input that has not
-  been saved asks first.
+- Changing the input after generating (in the form, or saved in a draft) shows a notice, and a file
+  made before the change is marked "Tạo từ dữ liệu cũ".
 - **Lịch sử** below the form: every click (date, who, which deck, the songs, the file to
   download, failed ones marked), 20 per page. **[ Mở ]** loads that week into the form
   (`/presentations/:id`) to regenerate or change it; **[ Tuần mới ]** starts an empty form;
@@ -322,6 +343,8 @@ POST /api/presentations/generate
 | Endpoint (all admin only) | What it does |
 |---|---|
 | `POST /api/presentations/generate` | the above |
+| `POST /api/presentations/draft` | the same body, saved as it is ("Lưu nháp"): only the picture must still exist (422 `errors.coverImageGone`), unknown songs and empty places are left out, a change of the input is a new revision, nothing is built; returns the week |
+| `GET /api/presentations/drafts` | `{items, total}`: weeks without a succeeded file of their current revision, most recently saved first (20 at most) |
 | `GET /api/presentations/history?page=` | every click, newest first, 20 per page |
 | `GET /api/presentations/{id}` | a week's input and files |
 | `DELETE /api/presentations/{id}` | a week and its stored files |
@@ -495,7 +518,7 @@ characters are dropped, a final `.pptx` is ignored, Windows device names (`CON`,
   environment variables and are never sent to the browser or written into files.
 - Generated files contain no personal data in their document properties (author is "Thánh Ca Hub").
 - Every change is written to the activity log (lyrics added/updated/cleared, decks generated, a
-  week deleted) in the same transaction.
+  draft whose input changed, a week deleted) in the same transaction.
 
 ## 14. MVP implementation phases
 

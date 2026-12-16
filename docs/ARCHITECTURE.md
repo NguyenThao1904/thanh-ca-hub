@@ -296,7 +296,7 @@ The display code `NL-1.01` is **never stored**. It is generated from `categories
 | column | type | notes |
 |---|---|---|
 | created_at, actor_id, actor_name | | name snapshot, so history stays readable after a user is deleted |
-| action | | `song.created/updated/deleted`, `song.lyrics_added/updated/cleared`, `attachment.added/removed/replaced`, `presentation.generated/deleted`, `category.*`, `user.*` |
+| action | | `song.created/updated/deleted`, `song.lyrics_added/updated/cleared`, `attachment.added/removed/replaced`, `presentation.generated/saved/deleted`, `category.*`, `user.*` |
 | entity_type, entity_id, song_id | | |
 | summary | | label snapshot, e.g. `DL-1.03 · Xin Dâng Lời Cảm Tạ` |
 | details | JSON | e.g. changed fields `{"title": ["old", "new"]}` |
@@ -305,12 +305,13 @@ History entries are written by the service functions in the same transaction as 
 change is never saved without its entry (and vice versa).
 
 ### Weekly PowerPoint
-`weekly_presentations` (a week's input: a song id per section, Đáp ca and Alleluia text),
+`weekly_presentations` (a week's input: a song id per section, Đáp ca and Alleluia text, and the
+deck last made or saved as a draft),
 `weekly_presentation_songs` (the songs after the first one of a section: several Hiệp lễ songs),
 `presentation_generations` (every generated file, with its template version, an input snapshot and
 its first-slide picture) and `presentation_images` (pictures uploaded for the first slide) are
 described in [PRESENTATIONS.md](PRESENTATIONS.md) §2 (migrations `0002_presentations`,
-`0003_more_section_songs`, `0004_cover_images`).
+`0003_more_section_songs`, `0004_cover_images`, `0005_presentation_drafts`).
 
 ---
 
@@ -326,7 +327,7 @@ described in [PRESENTATIONS.md](PRESENTATIONS.md) §2 (migrations `0002_presenta
 | `/songs/:id/edit` | admin | edit song and its files (replace/remove PDF, add/remove/reorder images) and its presentation lyrics (`#lyrics`: import from an old .pptx, edit slides and order) |
 | `/dashboard` | all | totals, recently added/updated, big search |
 | `/categories` | all (manage: admin) | categories with code, binders, song count |
-| `/presentations`, `/presentations/:id` | admin | **Tạo PowerPoint**: the week's songs, Đáp ca, Alleluia; "Tạo slide thứ 5", "Tạo slide CN", "Tạo cả 2"; files and history |
+| `/presentations`, `/presentations/:id` | admin | **Tạo PowerPoint**: the week's songs, Đáp ca, Alleluia; the deck (day, file name, first-slide picture); "Tạo PowerPoint", "Lưu nháp" (also saved on its own when leaving or after 3 minutes unused); drafts, files and history |
 | `/users` | admin | user management |
 | `/activity` | admin | change history |
 | `/settings` | all | display name, password, language |
@@ -423,7 +424,7 @@ thanh-ca-hub/
 │  │  ├─ main.py, app.py            entry point; app factory, middleware, web app serving
 │  │  ├─ config.py                  settings (environment variables / .env)
 │  │  ├─ db.py, models.py           engine, migrations runner, tables
-│  │  ├─ migrations/                Alembic (0001: schema + default categories, 0002: presentations, 0003: Hiệp lễ songs)
+│  │  ├─ migrations/                Alembic (0001: schema + default categories, 0002: presentations, 0003: Hiệp lễ songs, 0004: first-slide pictures, 0005: drafts)
 │  │  ├─ schemas.py                 request/response shapes and validation
 │  │  ├─ deps.py, security.py       session lookup, permissions, passwords, rate limiting
 │  │  ├─ errors.py                  error format and handlers

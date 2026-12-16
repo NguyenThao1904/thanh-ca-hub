@@ -1,4 +1,5 @@
-"""Weekly PowerPoint decks: the form's input, generation, file names, cover pictures, history, downloads."""
+"""Weekly PowerPoint decks: the form's input, drafts, generation, file names, cover pictures, history,
+downloads."""
 
 from __future__ import annotations
 
@@ -73,6 +74,24 @@ def generate(client, songs, presentation_type="THU_NAM", presentation_id=None, *
     if presentation_id is not None:
         body["presentationId"] = presentation_id
     return client.post("/api/presentations/generate", json=body)
+
+
+def save_draft(client, values: dict, presentation_type="THU_NAM", presentation_id=None, **settings):
+    body = {**values, "presentationType": presentation_type, **settings}
+    if presentation_id is not None:
+        body["presentationId"] = presentation_id
+    return client.post("/api/presentations/draft", json=body)
+
+
+def song_title(app, song: int) -> str:
+    with app.state.db.session() as session:
+        return session.get(Song, song).title
+
+
+def audit_actions(app) -> list[str]:
+    with app.state.db.session() as session:
+        statement = select(AuditLog.action).where(AuditLog.entity_type == "presentation").order_by(AuditLog.id)
+        return list(session.scalars(statement))
 
 
 def deck(client, presentation_id: int, generation: dict) -> Presentation:
@@ -475,6 +494,134 @@ def test_deleting_a_week_removes_its_files(app, admin, week_songs, communion_son
         ]
 
 
+def test_an_incomplete_week_can_be_saved_as_a_draft(app, admin, week_songs, communion_songs):
+    picture = upload_picture(admin, png(320, 180)).json()
+    response = save_draft(
+        admin,
+        {"nhapLe": week_songs["nhapLe"], "hiepLe": [None, communion_songs[0], None], "dapCaText": " Đáp ca\n  dở "},
+        "CN",
+        fileName="CN Lễ Lá",
+        coverImageId=picture["id"],
+    )
+    assert response.status_code == 200, response.text
+    week = response.json()
+    assert week["revision"] == 1
+    assert week["nhapLe"]["id"] == week_songs["nhapLe"]
+    assert week["dangLe"] is None and week["ketLe"] is None
+    # The songs chosen stay in order; empty places are not kept.
+    assert [song["id"] for song in week["hiepLe"]] == [communion_songs[0]]
+    assert (week["dapCaText"], week["alleluiaText"], week["dapCaTitle"]) == ("Đáp ca\ndở", "", "")
+    assert (week["presentationType"], week["fileName"], week["coverImageId"]) == ("CN", "CN Lễ Lá", picture["id"])
+    assert week["generations"] == []
+    assert admin.get(f"/api/presentations/{week['id']}").json() == week
+    assert admin.get("/api/presentations/history").json()["total"] == 0
+
+    drafts = admin.get("/api/presentations/drafts").json()
+    assert drafts == {
+        "items": [
+            {
+                "id": week["id"],
+                "updatedAt": week["updatedAt"],
+                "updatedByName": week["updatedByName"],
+                "presentationType": "CN",
+                "fileName": "CN Lễ Lá",
+                "songs": [song_title(app, week_songs["nhapLe"]), song_title(app, communion_songs[0])],
+                "hasFiles": False,
+            }
+        ],
+        "total": 1,
+    }
+    assert audit_actions(app) == ["presentation.saved"]
+
+    # The week is checked when a deck is made from it, then it is no longer a draft.
+    incomplete = generate(admin, week_songs, "CN", presentation_id=week["id"], alleluiaText="")
+    assert error_of(incomplete)["fieldErrors"] == {"alleluiaText": "errors.required"}
+    made = generate(admin, week_songs, "CN", presentation_id=week["id"], fileName="CN Lễ Lá").json()
+    assert made["id"] == week["id"]
+    assert made["revision"] == 2
+    assert made["generations"][0]["fileName"] == "CN Lễ Lá.pptx"
+    assert admin.get("/api/presentations/drafts").json() == {"items": [], "total": 0}
+    assert audit_actions(app) == ["presentation.saved", "presentation.generated"]
+
+
+def test_a_draft_changes_the_revision_only_when_the_input_changes(app, admin, week_songs):
+    week = generate(admin, week_songs, "THU_NAM").json()
+    assert (week["presentationType"], week["fileName"], week["coverImageId"]) == ("THU_NAM", None, None)
+
+    # Another day and name only: the Thứ 5 file still matches the input.
+    other_deck = save_draft(admin, week_input(week_songs), "CN", week["id"], fileName="CN").json()
+    assert other_deck["revision"] == 1
+    assert (other_deck["presentationType"], other_deck["fileName"]) == ("CN", "CN")
+    assert other_deck["generations"][0]["current"] is True
+    assert other_deck["updatedAt"] >= week["updatedAt"]
+    assert admin.get("/api/presentations/drafts").json()["total"] == 0
+
+    # Nothing new: nothing is written.
+    same = save_draft(admin, week_input(week_songs), "CN", week["id"], fileName="CN").json()
+    assert same["updatedAt"] == other_deck["updatedAt"]
+
+    changed = save_draft(admin, week_input(week_songs, alleluiaText="Alleluia! Mới."), "CN", week["id"]).json()
+    assert changed["revision"] == 2
+    assert changed["alleluiaText"] == "Alleluia! Mới."
+    assert changed["fileName"] is None
+    assert changed["generations"][0]["current"] is False
+    (draft,) = admin.get("/api/presentations/drafts").json()["items"]
+    assert (draft["id"], draft["hasFiles"]) == (week["id"], True)
+    assert audit_actions(app) == ["presentation.generated", "presentation.saved"]
+
+
+def test_drafts_are_listed_most_recent_first(app, admin, week_songs, monkeypatch):
+    first = save_draft(admin, {"nhapLe": week_songs["nhapLe"]}).json()
+    second = save_draft(admin, {"dapCaText": "Chỉ có Đáp ca"}).json()
+    drafts = admin.get("/api/presentations/drafts").json()
+    assert [item["id"] for item in drafts["items"]] == [second["id"], first["id"]]
+    assert drafts["items"][0]["songs"] == []
+    save_draft(admin, {"nhapLe": week_songs["nhapLe"], "ketLe": week_songs["ketLe"]}, presentation_id=first["id"])
+    monkeypatch.setattr(service, "MAX_DRAFTS_LISTED", 1)
+    drafts = admin.get("/api/presentations/drafts").json()
+    assert [item["id"] for item in drafts["items"]] == [first["id"]]
+    assert drafts["total"] == 2
+
+
+def test_a_draft_is_checked_and_unknown_songs_are_left_out(app, admin, week_songs):
+    response = save_draft(admin, {"dapCaText": "x" * 3001}, "OTHER", fileName="a" * 101)
+    assert response.status_code == 422
+    assert error_of(response)["fieldErrors"] == {
+        "dapCaText": "errors.tooLong",
+        "presentationType": "errors.invalidInput",
+        "fileName": "errors.tooLong",
+    }
+    gone = save_draft(admin, {"nhapLe": week_songs["nhapLe"]}, coverImageId=999999)
+    assert gone.status_code == 422
+    assert error_of(gone) == {
+        "message": "errors.coverImageGone",
+        "fieldErrors": {"coverImageId": "errors.coverImageGone"},
+    }
+    assert save_draft(admin, {"nhapLe": week_songs["nhapLe"]}, presentation_id=999999).status_code == 404
+    with app.state.db.session() as session:
+        assert session.scalar(select(func.count()).select_from(WeeklyPresentation)) == 0
+
+    week = save_draft(admin, {"nhapLe": 999999, "hiepLe": [999998, week_songs["hiepLe"]]}).json()
+    assert week["nhapLe"] is None
+    assert [song["id"] for song in week["hiepLe"]] == [week_songs["hiepLe"]]
+
+
+def test_a_picture_kept_by_a_draft_is_not_removed(app, admin, week_songs):
+    kept = upload_picture(admin, png(320, 180)).json()
+    replaced = upload_picture(admin, png(320, 180, "green")).json()
+    week = save_draft(admin, {"nhapLe": week_songs["nhapLe"]}, coverImageId=replaced["id"]).json()
+    save_draft(admin, {"nhapLe": week_songs["nhapLe"]}, presentation_id=week["id"], coverImageId=kept["id"])
+    with app.state.db.session() as session:
+        for image in session.scalars(select(PresentationImage)):
+            image.created_at = image.created_at - timedelta(days=2)
+        session.commit()
+        assert service.purge_stale_cover_images(session, app.state.storage) == 1
+        assert list(session.scalars(select(PresentationImage.id))) == [kept["id"]]
+    assert admin.delete(f"/api/presentations/{week['id']}").status_code == 204
+    assert admin.get(f"/api/presentation-images/{kept['id']}").status_code == 404
+    assert list((app.state.settings.uploads_dir / "presentation-images").glob("*.jpg")) == []
+
+
 def test_only_admins_can_use_presentations(app, admin, member, anonymous, week_songs):
     image = upload_picture(admin, png(320, 180)).json()
     week = generate(admin, week_songs, "THU_NAM", coverImageId=image["id"]).json()
@@ -482,6 +629,8 @@ def test_only_admins_can_use_presentations(app, admin, member, anonymous, week_s
     for client, status in ((member, 403), (anonymous, 401)):
         attempts = [
             generate(client, week_songs, "THU_NAM"),
+            save_draft(client, week_input(week_songs)),
+            client.get("/api/presentations/drafts"),
             upload_picture(client, png(320, 180)),
             client.get(f"/api/presentation-images/{image['id']}"),
             client.get("/api/presentations/history"),

@@ -24,11 +24,13 @@ import {
 import {
   batchKind,
   deckSettingsFrom,
+  draftName,
   emptyValues,
   fieldElementId,
   fieldOrder,
   generateInput,
   hasInput,
+  isDraft,
   latestFiles,
   moveItem,
   normalized,
@@ -39,6 +41,7 @@ import {
   WEEKLY_ROWS,
   settingsChanged,
   settingsOf,
+  unsavedWork,
   warningText,
   weeklyInput,
   withType,
@@ -237,7 +240,7 @@ function generation(overrides: Partial<Generation>): Generation {
 
 const ref = (id: number) => ({ id, title: `Bài ${id}`, location: `NL-1.0${id}`, composer: null, hasLyrics: true });
 
-function week(generations: Generation[] = []): WeeklyPresentation {
+function week(generations: Generation[] = [], overrides: Partial<WeeklyPresentation> = {}): WeeklyPresentation {
   return {
     id: 7,
     revision: 1,
@@ -252,7 +255,12 @@ function week(generations: Generation[] = []): WeeklyPresentation {
     updatedAt: "2026-12-10T10:00:00Z",
     createdByName: "Admin",
     updatedByName: "Admin",
+    // A week saved before drafts: its deck is the one of its last file.
+    presentationType: null,
+    fileName: null,
+    coverImageId: null,
     generations,
+    ...overrides,
   };
 }
 
@@ -362,6 +370,42 @@ describe("weekly form", () => {
     const body = generateInput(valuesFrom(saved), { ...settings, fileName: "  CN 21-12 " }, saved.id);
     expect(body).toMatchObject({ presentationId: 7, presentationType: "CN", fileName: "CN 21-12", coverImageId: 9, nhapLe: 1 });
     expect(body).not.toHaveProperty("types");
+  });
+
+  it("opens a draft with the deck it was saved with", () => {
+    const old = generation({ id: 3, presentationType: "THU_NAM", coverImageId: 2 });
+    const draft = week([old], { presentationType: "CN", fileName: "CN Lễ Lá", coverImageId: 4 });
+    expect(deckSettingsFrom(draft)).toEqual({ type: "CN", fileName: "CN Lễ Lá", coverImageId: 4 });
+    // No name of its own: the usual one of its day.
+    expect(deckSettingsFrom(week([], { presentationType: "CN" })).fileName).toBe("CN");
+  });
+
+  it("tells when there is work to save as a draft", () => {
+    const start = deckSettingsFrom(null);
+    expect(unsavedWork(emptyValues(), start, null)).toBe(false);
+    // Only the other day chosen for a new week: nothing worth a draft yet.
+    expect(unsavedWork(emptyValues(), withType(start, "CN"), null)).toBe(false);
+    expect(unsavedWork({ ...emptyValues(), dapCaTitle: "TV 22" }, start, null)).toBe(true);
+    expect(unsavedWork(emptyValues(), { ...start, coverImageId: 3 }, null)).toBe(true);
+
+    const saved = week([], { presentationType: "THU_NAM" });
+    const values = valuesFrom(saved);
+    const settings = deckSettingsFrom(saved);
+    expect(unsavedWork(values, settings, saved)).toBe(false);
+    expect(unsavedWork({ ...values, songs: { ...values.songs, hiepLe: [...values.songs.hiepLe, songSlot()] } }, settings, saved)).toBe(false);
+    expect(unsavedWork(values, withType(settings, "CN"), saved)).toBe(true);
+    expect(unsavedWork(values, { ...settings, fileName: "Tuần 3" }, saved)).toBe(true);
+    expect(unsavedWork({ ...values, alleluiaText: "Alleluia." }, settings, saved)).toBe(true);
+  });
+
+  it("calls a week a draft until a file is made from its input as it is", () => {
+    expect(isDraft(week())).toBe(true);
+    expect(isDraft(week([generation({})]))).toBe(false);
+    expect(isDraft(week([generation({ current: false })]))).toBe(true);
+    expect(isDraft(week([generation({ status: "failed" })]))).toBe(true);
+    expect(draftName({ fileName: null })).toBeNull();
+    expect(draftName({ fileName: "THỨ 5" })).toBeNull();
+    expect(draftName({ fileName: "CN Lễ Lá" })).toBe("CN Lễ Lá");
   });
 
   it("reads the songs of a batch, also from files made before several Hiệp Lễ songs", () => {

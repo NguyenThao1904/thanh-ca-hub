@@ -22,6 +22,7 @@ const ACTION_KEYS: Record<string, MessageKey> = {
   "song.lyrics_cleared": "activity.song.lyrics_cleared",
   "presentation.generated": "activity.presentation.generated",
   "presentation.deleted": "activity.presentation.deleted",
+  "presentation.saved": "activity.presentation.saved",
 };
 
 const PRESENTATION_TYPES = ["THU_NAM", "CN"] as const;
@@ -54,6 +55,8 @@ const FIELD_KEYS: Record<string, MessageKey> = {
 function actionText(entry: AuditEntry, t: Translate) {
   const attachment = ATTACHMENT_KEYS[entry.action];
   if (attachment) return t(entry.details.file_type === "pdf" ? attachment.pdf : attachment.image);
+  // A draft saved before any song was chosen has no titles to name.
+  if (entry.action === "presentation.saved" && !entry.summary) return t("activity.presentation.savedNoSongs");
   const key = ACTION_KEYS[entry.action];
   return key ? t(key) : t("activity.other");
 }

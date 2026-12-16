@@ -7,6 +7,7 @@ import type {
   Category,
   GenerationHistory,
   LibraryStats,
+  PresentationDrafts,
   ManagedUser,
   SessionData,
   SongDetail,
@@ -26,6 +27,7 @@ export const keys = {
   activity: (page: number) => ["activity", page] as const,
   presentation: (id: number) => ["presentation", id] as const,
   presentationHistory: (page: number) => ["presentation-history", page] as const,
+  presentationDrafts: ["presentation-drafts"] as const,
 };
 
 export function useSession() {
@@ -124,6 +126,10 @@ export function usePresentationHistory(page: number) {
     queryFn: () => api<GenerationHistory>(`/presentations/history${query({ page: page > 1 ? page : null })}`),
     placeholderData: keepPreviousData,
   });
+}
+
+export function usePresentationDrafts() {
+  return useQuery({ queryKey: keys.presentationDrafts, queryFn: () => api<PresentationDrafts>("/presentations/drafts") });
 }
 
 /** After any change: everything except the session is reloaded when next shown. */

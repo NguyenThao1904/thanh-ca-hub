@@ -1,11 +1,12 @@
 // The weekly "Tạo PowerPoint" form: its fields (always in the order of the Mass), the deck to make
-// (Thứ Năm or Chúa Nhật, its file name and first-slide picture) and the files generated from it.
-// The server checks the input again and builds the decks.
+// (Thứ Năm or Chúa Nhật, its file name and first-slide picture), its drafts and the files generated
+// from it. The server checks the input again and builds the decks.
 
 import type {
   GenerateInput,
   Generation,
   GenerationBatch,
+  PresentationDraft,
   PresentationType,
   PresentationWarning,
   SnapshotSong,
@@ -26,6 +27,9 @@ export const DEFAULT_FILE_NAMES: Record<PresentationType, string> = { THU_NAM: "
 export const COVER_LINES: Record<PresentationType, string[]> = { THU_NAM: ["THỨ NĂM TUẦN …", "MÙA …", "NĂM …"], CN: [] };
 
 export const MAX_FILE_NAME_LENGTH = 100;
+
+/** The form saves a draft on its own after this long without anything typed, clicked or scrolled. */
+export const IDLE_SAVE_MS = 3 * 60 * 1000;
 
 /** The rows of the form, in liturgical order: four songs, plus Đáp ca and Alleluia typed each week. */
 export const WEEKLY_ROWS = ["nhapLe", "dapCa", "alleluia", "dangLe", "hiepLe", "ketLe"] as const;
@@ -132,8 +136,15 @@ export function settingsOf(file: Generation): DeckSettings {
   return { type: file.presentationType, fileName: fileStem(file.fileName), coverImageId: file.coverImageId };
 }
 
-/** Like the week's last deck, so the next click makes the same kind of file; Thứ Năm for a new week. */
+/**
+ * The deck the week was last made or saved with, so the form opens as it was left (for a week saved
+ * before drafts, its last file); Thứ Năm for a new week.
+ */
 export function deckSettingsFrom(presentation: WeeklyPresentation | null): DeckSettings {
+  const type = presentation?.presentationType;
+  if (presentation && type) {
+    return { type, fileName: presentation.fileName ?? DEFAULT_FILE_NAMES[type], coverImageId: presentation.coverImageId };
+  }
   const last = presentation?.generations[0];
   return last ? settingsOf(last) : { type: "THU_NAM", fileName: DEFAULT_FILE_NAMES.THU_NAM, coverImageId: null };
 }
@@ -154,6 +165,28 @@ export function settingsChanged(settings: DeckSettings, saved: DeckSettings) {
   return settings.coverImageId !== saved.coverImageId || typedName(settings) !== typedName(saved);
 }
 
+/**
+ * Whether the form holds work the saved week does not have: input, or the deck set up. A new week
+ * needs something chosen or typed, a picture or a name of its own (not only the other day).
+ */
+export function unsavedWork(values: WeeklyValues, settings: DeckSettings, presentation: WeeklyPresentation | null) {
+  if (!presentation) return hasInput(values) || settingsChanged(settings, deckSettingsFrom(null));
+  const saved = deckSettingsFrom(presentation);
+  return !sameInput(values, presentation) || settings.type !== saved.type || settingsChanged(settings, saved);
+}
+
+/** A week whose input, as saved, has no file made from it yet (listed under "Bản nháp"). */
+export function isDraft(presentation: Pick<WeeklyPresentation, "generations">) {
+  return !presentation.generations.some((file) => file.current && file.status === "succeeded");
+}
+
+/** The file name typed for a draft, shown in the list; null for the usual name of a day. */
+export function draftName(draft: Pick<PresentationDraft, "fileName">) {
+  const name = draft.fileName?.trim() ?? "";
+  return name && !(Object.values(DEFAULT_FILE_NAMES) as string[]).includes(name) ? name : null;
+}
+
+/** The body of "Tạo PowerPoint", and of "Lưu nháp", which sends the same. */
 export function generateInput(values: WeeklyValues, settings: DeckSettings, presentationId: number | null): GenerateInput {
   return {
     ...weeklyInput(values),

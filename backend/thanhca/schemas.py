@@ -486,6 +486,11 @@ class GenerateInput(WeeklyInput):
     cover_image_id: Annotated[int | None, _optional_id] = None
 
 
+class DraftInput(GenerateInput):
+    """The same as GenerateInput, saved as it is ("Lưu nháp"): the week may be incomplete (empty
+    places and deleted songs are left out) and nothing is built."""
+
+
 class SongRef(ApiModel):
     id: int
     title: str
@@ -545,8 +550,34 @@ class WeeklyPresentationOut(ApiModel):
     updated_at: datetime
     created_by_name: str | None
     updated_by_name: str | None
+    # The deck last made or saved with the draft: Thứ 5 or CN, its file name (without ".pptx";
+    # null for the usual name) and the first slide's picture. Null for weeks saved before drafts.
+    presentation_type: PresentationTypeName | None
+    file_name: str | None
+    cover_image_id: int | None
     # Newest first.
     generations: list[GenerationOut]
+
+
+class PresentationDraft(ApiModel):
+    """A week whose input, as saved, has no PowerPoint file yet: a new week saved as a draft, or
+    a week changed since its files were made."""
+
+    id: int
+    updated_at: datetime
+    updated_by_name: str | None
+    presentation_type: PresentationTypeName | None
+    file_name: str | None
+    # The titles of the songs chosen so far, in the order of the Mass.
+    songs: list[str]
+    # Files were made from an earlier version of the input.
+    has_files: bool
+
+
+class PresentationDrafts(ApiModel):
+    # Most recently saved first; at most MAX_DRAFTS_LISTED of `total`.
+    items: list[PresentationDraft]
+    total: int
 
 
 class GenerationBatch(ApiModel):

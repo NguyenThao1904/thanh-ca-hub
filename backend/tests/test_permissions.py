@@ -13,6 +13,7 @@ ADMIN_READ_ENDPOINTS = [
     "/api/songs/1/history",
     "/api/songs/location-check?categoryId=1&binderNumber=1",
     "/api/presentations/history",
+    "/api/presentations/drafts",
     "/api/presentations/1",
     "/api/presentations/1/files/1",
     "/api/presentation-images/1",
@@ -63,6 +64,7 @@ def test_members_cannot_change_anything(app, member, sample_songs):
             },
         ),
         member.post("/api/presentations/generate", json={"presentationType": "THU_NAM"}),
+        member.post("/api/presentations/draft", json={"presentationType": "THU_NAM"}),
         member.post("/api/presentation-images", files={"file": ("a.png", b"\x89PNG\r\n\x1a\n", "image/png")}),
         member.delete("/api/presentations/1"),
     ]

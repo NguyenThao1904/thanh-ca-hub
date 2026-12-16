@@ -33,6 +33,11 @@ export function formatDateTime(value: string | Date, locale: Locale) {
   }).format(new Date(value));
 }
 
+/** The time of day only (for something saved today, such as a draft). */
+export function formatTime(value: string | Date, locale: Locale) {
+  return new Intl.DateTimeFormat(localeTag(locale), { hour: "2-digit", minute: "2-digit", timeZone }).format(new Date(value));
+}
+
 export function formatNumber(value: number, locale: Locale) {
   return new Intl.NumberFormat(localeTag(locale)).format(value);
 }

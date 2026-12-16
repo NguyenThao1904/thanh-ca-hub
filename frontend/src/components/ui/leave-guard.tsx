@@ -1,18 +1,24 @@
 import { useCallback, useEffect, useRef } from "react";
-import { useBlocker } from "react-router";
+import { useBlocker, useLocation } from "react-router";
 import { useI18n } from "@/lib/i18n/client";
 import { ConfirmDialog } from "./dialog";
 
 /**
  * Asks before leaving a page with unsaved changes: links inside the app open a confirmation,
  * closing or reloading the tab gets the browser's own warning. Call allowLeave() right before
- * navigating away on purpose (after saving).
+ * navigating away on purpose (after saving); it lets that one navigation through.
  */
 export function useLeaveGuard(dirty: boolean) {
   const leaving = useRef(false);
+  const location = useLocation();
   const blocker = useBlocker(
     ({ currentLocation, nextLocation }) => dirty && !leaving.current && currentLocation.pathname !== nextLocation.pathname,
   );
+
+  // A page that stays after its own navigation (a new week getting its address) is guarded again.
+  useEffect(() => {
+    leaving.current = false;
+  }, [location.key]);
 
   useEffect(() => {
     if (!dirty) return;

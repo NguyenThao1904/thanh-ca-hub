@@ -14,12 +14,14 @@ from ..models import Song
 from ..presentation import legacy
 from ..presentation.templates import TEMPLATES
 from ..schemas import (
+    DraftInput,
     GenerateInput,
     GenerationHistory,
     ImportSegment,
     ImportSourceSlide,
     LyricsFit,
     LyricsFitInput,
+    PresentationDrafts,
     PresentationImageOut,
     PresentationImport,
     PresentationWarning,
@@ -39,6 +41,20 @@ def generate(
     first-slide picture. A deck that fails is reported in its generation entry (status "failed")."""
     presentation = presentations.generate(db, storage, settings, admin, body)
     return presentations.presentation_out(db, presentation)
+
+
+@router.post("/presentations/draft", response_model=WeeklyPresentationOut)
+def save_draft(body: DraftInput, admin: AdminUser, db: DbSession) -> WeeklyPresentationOut:
+    """Saves the week as it is, complete or not, with the deck settings ("Lưu nháp"; the form also
+    saves on its own when it is left or not used for 3 minutes). Builds nothing."""
+    presentation = presentations.save_draft(db, admin, body)
+    return presentations.presentation_out(db, presentation)
+
+
+@router.get("/presentations/drafts", response_model=PresentationDrafts)
+def drafts(_admin: AdminUser, db: DbSession) -> PresentationDrafts:
+    """Weeks saved without a PowerPoint file for their input as it is now, most recent first."""
+    return presentations.drafts(db)
 
 
 @router.get("/presentations/history", response_model=GenerationHistory)

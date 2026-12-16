@@ -214,7 +214,10 @@ export type WeeklyInput = {
   ketLe: number | null;
 };
 
-/** One click on "Tạo PowerPoint": the week's input and the one deck to build from it. */
+/**
+ * One click on "Tạo PowerPoint": the week's input and the one deck to build from it. "Lưu nháp"
+ * sends the same, and the server keeps it as it is (empty places left out, nothing built).
+ */
 export type GenerateInput = WeeklyInput & {
   presentationId: number | null;
   presentationType: PresentationType;
@@ -263,9 +266,32 @@ export type WeeklyPresentation = {
   updatedAt: string;
   createdByName: string | null;
   updatedByName: string | null;
+  /**
+   * The deck last made or saved with the draft: the day, the file name (without ".pptx"; null for
+   * the usual name) and the first slide's picture. Null for weeks saved before drafts.
+   */
+  presentationType: PresentationType | null;
+  fileName: string | null;
+  coverImageId: number | null;
   /** Newest first. */
   generations: Generation[];
 };
+
+/** A week whose input, as saved, has no PowerPoint file yet (or changed since its files). */
+export type PresentationDraft = {
+  id: number;
+  updatedAt: string;
+  updatedByName: string | null;
+  presentationType: PresentationType | null;
+  fileName: string | null;
+  /** The titles of the songs chosen so far, in the order of the Mass. */
+  songs: string[];
+  /** Files were made from an earlier version of the input. */
+  hasFiles: boolean;
+};
+
+/** Most recently saved first: at most 20 of `total`. */
+export type PresentationDrafts = { items: PresentationDraft[]; total: number };
 
 export type SnapshotSong = { id: number; title: string; location: string };
 

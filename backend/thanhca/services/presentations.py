@@ -1,9 +1,12 @@
-"""Weekly PowerPoint decks: the week's input, generation, history, downloads and the pictures
-of the first slide.
+"""Weekly PowerPoint decks: the week's input, drafts, generation, history, downloads and the
+pictures of the first slide.
 
 Each click builds one deck, Thứ 5 or CN (the two differ only in their first slide), from the
 week's input as saved, with the file name and first-slide picture chosen for it. A deck that
 fails is recorded as failed and can be generated again with the same choices.
+
+A draft ("Lưu nháp", also saved by the form on its own) keeps the week as it is, complete or not,
+with the deck settings; the week is checked when a deck is made from it.
 """
 
 from __future__ import annotations
@@ -41,10 +44,13 @@ from ..presentation.render import bundled_asset, render_presentation
 from ..presentation.templates import get_template
 from ..presentation.templates.base import SONG_SECTIONS
 from ..schemas import (
+    DraftInput,
     GenerateInput,
     GenerationBatch,
     GenerationHistory,
     GenerationOut,
+    PresentationDraft,
+    PresentationDrafts,
     PresentationWarning,
     SongRef,
     WeeklyInput,
@@ -57,6 +63,8 @@ logger = logging.getLogger(__name__)
 
 # Field names of the song slots in the API (and in error messages).
 SONG_FIELDS = {"nhap_le": "nhapLe", "dang_le": "dangLe", "hiep_le": "hiepLe", "ket_le": "ketLe"}
+# The drafts listed on the page, most recently saved first.
+MAX_DRAFTS_LISTED = 20
 
 
 def asset_path(settings: Settings, name: str) -> Path:
@@ -160,6 +168,9 @@ def presentation_out(db: Session, presentation: WeeklyPresentation) -> WeeklyPre
         updated_at=presentation.updated_at,
         created_by_name=presentation.creator.display_name if presentation.creator else None,
         updated_by_name=presentation.updater.display_name if presentation.updater else None,
+        presentation_type=presentation.presentation_type,  # type: ignore[arg-type]
+        file_name=presentation.file_name,
+        cover_image_id=presentation.cover_image_id,
         generations=[generation_out(generation, presentation.revision) for generation in presentation.generations],
     )
 
@@ -262,29 +273,58 @@ def weekly_content(values: WeeklyInput, songs: SectionSongs, errors: dict[str, s
     return WeeklyContent(contents, values.dap_ca_title or "", values.dap_ca_text, values.alleluia_text)
 
 
-def _input_fields(content: WeeklyContent) -> dict[str, Any]:
-    """The columns of a complete week: the first song of each section, Đáp ca and Alleluia."""
+MoreSongs = list[tuple[str, int, int]]
+
+
+def _week_columns(values: WeeklyInput, songs: SectionSongs) -> tuple[dict[str, Any], MoreSongs]:
+    """The week's columns (the first song of each section, Đáp ca and Alleluia) and (section,
+    position, song id) of the songs after the first one. Only songs found count: a draft keeps
+    the songs chosen, in order, without the empty places."""
+    chosen = {section: [song.id for song in songs[section] if song is not None] for section in SONG_SECTIONS}
+    columns = {
+        **{f"{section}_song_id": next(iter(chosen[section]), None) for section in SONG_SECTIONS},
+        "dap_ca_title": values.dap_ca_title or "",
+        "dap_ca_text": values.dap_ca_text,
+        "alleluia_text": values.alleluia_text,
+    }
+    more = sorted(
+        (section, position, song_id)
+        for section in SONG_SECTIONS
+        for position, song_id in enumerate(chosen[section])
+        if position > 0
+    )
+    return columns, more
+
+
+def _deck_columns(body: GenerateInput, cover: PresentationImage | None) -> dict[str, Any]:
+    """The deck kept with the week: the one just made, or the one set up in a draft."""
     return {
-        **{f"{section}_song_id": content.songs[section][0].song_id for section in SONG_SECTIONS},
-        "dap_ca_title": content.psalm_reference,
-        "dap_ca_text": content.psalm_text,
-        "alleluia_text": content.alleluia_text,
+        "presentation_type": body.presentation_type,
+        "file_name": body.file_name,
+        "cover_image_id": cover.id if cover else None,
     }
 
 
-def _more_songs(content: WeeklyContent) -> list[tuple[str, int, int]]:
-    """(section, position, song id) of the songs after the first one of their section."""
-    return [
-        (section, position, song.song_id)
-        for section in SONG_SECTIONS
-        for position, song in enumerate(content.songs[section])
-        if position > 0
-    ]
+def _cover(db: Session, image_id: int | None, errors: dict[str, str]) -> PresentationImage | None:
+    """The picture chosen for the first slide; a picture removed meanwhile is a field error."""
+    if image_id is None:
+        return None
+    cover = db.get(PresentationImage, image_id)
+    if cover is None:
+        errors["coverImageId"] = "errors.coverImageGone"
+    return cover
 
 
-def _save_input(db: Session, actor: User, presentation_id: int | None, content: WeeklyContent) -> WeeklyPresentation:
-    fields = _input_fields(content)
-    more = sorted(_more_songs(content))
+def _save_week(
+    db: Session,
+    actor: User,
+    presentation_id: int | None,
+    columns: dict[str, Any],
+    more: MoreSongs,
+    deck: dict[str, Any],
+) -> tuple[WeeklyPresentation, bool]:
+    """Creates or updates the week. Returns it and whether its input changed: a new week, or a new
+    revision (files made before are outdated). Other deck settings are no new revision."""
 
     def rows() -> list[WeeklyPresentationSong]:
         return [
@@ -293,10 +333,12 @@ def _save_input(db: Session, actor: User, presentation_id: int | None, content: 
         ]
 
     if presentation_id is None:
-        presentation = WeeklyPresentation(**fields, more_songs=rows(), created_by=actor.id, updated_by=actor.id)
+        presentation = WeeklyPresentation(
+            **columns, **deck, more_songs=rows(), created_by=actor.id, updated_by=actor.id
+        )
         db.add(presentation)
         db.flush()
-        return presentation
+        return presentation, True
     statement = select(WeeklyPresentation).where(WeeklyPresentation.id == presentation_id)
     if db.get_bind().dialect.name == "postgresql":
         statement = statement.with_for_update()
@@ -304,9 +346,10 @@ def _save_input(db: Session, actor: User, presentation_id: int | None, content: 
     if presentation is None:
         raise not_found()
     saved_more = sorted((row.section, row.position, row.song_id) for row in presentation.more_songs)
-    fields_changed = any(getattr(presentation, name) != value for name, value in fields.items())
-    if fields_changed or saved_more != more:
-        for name, value in fields.items():
+    input_changed = saved_more != more or any(getattr(presentation, name) != value for name, value in columns.items())
+    deck_changed = any(getattr(presentation, name) != value for name, value in deck.items())
+    if input_changed:
+        for name, value in columns.items():
             setattr(presentation, name, value)
         if saved_more != more:
             # Old rows go first: the new ones reuse their (section, position).
@@ -314,10 +357,14 @@ def _save_input(db: Session, actor: User, presentation_id: int | None, content: 
             db.flush()
             presentation.more_songs.extend(rows())
         presentation.revision += 1
+    if deck_changed:
+        for name, value in deck.items():
+            setattr(presentation, name, value)
+    if input_changed or deck_changed:
         presentation.updated_at = utcnow()
         presentation.updated_by = actor.id
         db.flush()
-    return presentation
+    return presentation, input_changed
 
 
 def _snapshot(values: WeeklyInput, songs: SectionSongs) -> dict[str, Any]:
@@ -347,12 +394,11 @@ def _deck_name(body: GenerateInput, template_file_name: str) -> str:
 def generate(db: Session, storage: Storage, settings: Settings, actor: User, body: GenerateInput) -> WeeklyPresentation:
     """Saves the week's input and builds the deck asked for (Thứ 5 or CN)."""
     errors: dict[str, str] = {}
-    cover = db.get(PresentationImage, body.cover_image_id) if body.cover_image_id is not None else None
-    if body.cover_image_id is not None and cover is None:
-        errors["coverImageId"] = "errors.coverImageGone"
+    cover = _cover(db, body.cover_image_id, errors)
     songs = _songs(db, body)
     content = weekly_content(body, songs, errors)
-    presentation = _save_input(db, actor, body.presentation_id, content)
+    columns, more = _week_columns(body, songs)
+    presentation, _ = _save_week(db, actor, body.presentation_id, columns, more, _deck_columns(body, cover))
     template = get_template(body.presentation_type)
     file_name = _deck_name(body, template.file_name)
     generation = PresentationGeneration(
@@ -416,13 +462,91 @@ def generate(db: Session, storage: Storage, settings: Settings, actor: User, bod
     return load_presentation(db, presentation.id)
 
 
+# --- Drafts -----------------------------------------------------------------------------
+
+
+def save_draft(db: Session, actor: User, body: DraftInput) -> WeeklyPresentation:
+    """Saves the week as it is, complete or not, with the deck to make ("Lưu nháp"; the form also
+    saves on its own when it is left or not used for a while). Nothing is built. A change of the
+    input is a new revision, so the files made before are outdated."""
+    errors: dict[str, str] = {}
+    cover = _cover(db, body.cover_image_id, errors)
+    if errors:
+        raise AppError(422, "errors.coverImageGone", field_errors=errors)
+    songs = _songs(db, body)
+    columns, more = _week_columns(body, songs)
+    presentation, input_changed = _save_week(db, actor, body.presentation_id, columns, more, _deck_columns(body, cover))
+    if input_changed:
+        audit.record(db, actor, "presentation.saved", "presentation", presentation.id, summary=_titles(songs))
+    db.commit()
+    return load_presentation(db, presentation.id)
+
+
+def _has_current_file() -> Any:
+    """Whether a file was made from the week's input as it is now (correlated with the week)."""
+    return (
+        select(PresentationGeneration.id)
+        .where(
+            PresentationGeneration.presentation_id == WeeklyPresentation.id,
+            PresentationGeneration.revision == WeeklyPresentation.revision,
+            PresentationGeneration.status == "succeeded",
+        )
+        .exists()
+    )
+
+
+def drafts(db: Session) -> PresentationDrafts:
+    """Weeks whose input, as saved, has no PowerPoint file yet: new weeks saved as drafts and weeks
+    changed since their files were made. Most recently saved first."""
+    unfinished = ~_has_current_file()
+    total = db.scalar(select(func.count()).select_from(WeeklyPresentation).where(unfinished)) or 0
+    weeks = db.scalars(
+        select(WeeklyPresentation)
+        .where(unfinished)
+        .order_by(WeeklyPresentation.updated_at.desc(), WeeklyPresentation.id.desc())
+        .limit(MAX_DRAFTS_LISTED)
+        .options(selectinload(WeeklyPresentation.updater), selectinload(WeeklyPresentation.more_songs))
+    ).all()
+    ids = [week.id for week in weeks]
+    with_files = set(
+        db.scalars(
+            select(PresentationGeneration.presentation_id).where(
+                PresentationGeneration.presentation_id.in_(ids), PresentationGeneration.status == "succeeded"
+            )
+        )
+    )
+    refs = _song_refs(
+        db, (song_id for week in weeks for section in SONG_SECTIONS for song_id in week.song_ids(section))
+    )
+    return PresentationDrafts(
+        items=[
+            PresentationDraft(
+                id=week.id,
+                updated_at=week.updated_at,
+                updated_by_name=week.updater.display_name if week.updater else None,
+                presentation_type=week.presentation_type,  # type: ignore[arg-type]
+                file_name=week.file_name,
+                songs=[
+                    refs[song_id].title
+                    for section in SONG_SECTIONS
+                    for song_id in week.song_ids(section)
+                    if song_id in refs
+                ],
+                has_files=week.id in with_files,
+            )
+            for week in weeks
+        ],
+        total=total,
+    )
+
+
 # --- Pictures of the first slide --------------------------------------------------------
 
 
 def upload_cover_image(
     db: Session, storage: Storage, actor: User, file_name: str, data: bytes, background: str
 ) -> PresentationImage:
-    """Prepares and stores a picture for the first slide. It is used when a deck is generated with it."""
+    """Prepares and stores a picture for the first slide. It is kept once a deck or a draft uses it."""
     purge_stale_cover_images(db, storage)
     if len(data) > MAX_IMAGE_BYTES:
         raise AppError(
@@ -466,9 +590,13 @@ def cover_image(db: Session, image_id: int) -> PresentationImage:
 def _unused_images(
     db: Session, image_ids: Iterable[int] | None = None, older_than: datetime | None = None
 ) -> list[PresentationImage]:
-    """Pictures no generated file refers to (among `image_ids`, or uploaded before `older_than`)."""
-    used = select(PresentationGeneration.cover_image_id).where(PresentationGeneration.cover_image_id.is_not(None))
-    statement = select(PresentationImage).where(PresentationImage.id.not_in(used))
+    """Pictures no generated file and no week refers to (among `image_ids`, or uploaded before
+    `older_than`)."""
+    in_files = select(PresentationGeneration.cover_image_id).where(PresentationGeneration.cover_image_id.is_not(None))
+    in_weeks = select(WeeklyPresentation.cover_image_id).where(WeeklyPresentation.cover_image_id.is_not(None))
+    statement = select(PresentationImage).where(
+        PresentationImage.id.not_in(in_files), PresentationImage.id.not_in(in_weeks)
+    )
     if image_ids is not None:
         statement = statement.where(PresentationImage.id.in_(list(image_ids)))
     if older_than is not None:
@@ -477,7 +605,7 @@ def _unused_images(
 
 
 def purge_stale_cover_images(db: Session, storage: Storage) -> int:
-    """Pictures uploaded a day ago or more and never used for a deck (the form was left)."""
+    """Pictures uploaded a day ago or more and used by no deck and no draft (the form was left)."""
     stale = _unused_images(db, older_than=utcnow() - PENDING_UPLOAD_LIFETIME)
     if not stale:
         return 0
@@ -520,9 +648,11 @@ def delete_presentation(db: Session, storage: Storage, actor: User, presentation
         details={"files": len(keys)},
     )
     images = {generation.cover_image_id for generation in presentation.generations if generation.cover_image_id}
+    if presentation.cover_image_id:
+        images.add(presentation.cover_image_id)
     db.delete(presentation)
     db.flush()
-    # Pictures used only by this week's files go with them.
+    # Pictures used only by this week and its files go with them.
     unused = _unused_images(db, images) if images else []
     keys += [image.storage_key for image in unused]
     for image in unused:

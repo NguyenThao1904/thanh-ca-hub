@@ -1,6 +1,6 @@
 import { useQueryClient } from "@tanstack/react-query";
-import { ArrowDown, ArrowUp, Download, FileText, FileX, Plus, RotateCcw, Trash2, TriangleAlert } from "lucide-react";
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { ArrowDown, ArrowUp, Download, FileText, FileX, Plus, RotateCcw, Save, Trash2, TriangleAlert } from "lucide-react";
+import { useEffect, useEffectEvent, useRef, useState, type ReactNode } from "react";
 import { useNavigate } from "react-router";
 import { toast } from "sonner";
 import { api, errorOf, type ActionError } from "@/api/client";
@@ -12,9 +12,9 @@ import { Card, CardHeader } from "@/components/ui/card";
 import { ConfirmDialog } from "@/components/ui/dialog";
 import { Field, FieldError, FormAlert, Input, Textarea } from "@/components/ui/field";
 import { IconButton } from "@/components/ui/icon-button";
-import { LeaveDialog, useLeaveGuard } from "@/components/ui/leave-guard";
+import { useLeaveGuard } from "@/components/ui/leave-guard";
 import { formatBytes } from "@/lib/files";
-import { formatDateTime } from "@/lib/format";
+import { formatDateTime, formatTime } from "@/lib/format";
 import { useI18n } from "@/lib/i18n/client";
 import { localeTag, type MessageKey } from "@/lib/i18n/config";
 import {
@@ -25,7 +25,7 @@ import {
   fieldOrder,
   fileUrl,
   generateInput,
-  hasInput,
+  IDLE_SAVE_MS,
   isSongSection,
   latestFiles,
   MAX_FILE_NAME_LENGTH,
@@ -33,10 +33,10 @@ import {
   moveItem,
   PRESENTATION_TYPES,
   sameInput,
-  settingsChanged,
   settingsOf,
   songField,
   songSlot,
+  unsavedWork,
   valuesFrom,
   WEEKLY_ROWS,
   warningText,
@@ -52,6 +52,13 @@ import { SongPicker } from "./song-picker";
 
 /** "form": the Tạo PowerPoint button; a number: the file being made again. */
 type Pending = "form" | number | null;
+/** Who saves a draft: the Lưu nháp button, the form after 3 minutes unused, or leaving the page. */
+type DraftMode = "manual" | "idle" | "leave";
+type DraftStatus = { saved: string; auto: boolean } | { error: ActionError } | null;
+/** Leaving for another page with unsaved work: saving it first, or asking (busy, or not saved). */
+type Leaving = "saving" | "busy" | { error: ActionError } | null;
+
+const ACTIVITY_EVENTS = ["pointerdown", "pointermove", "keydown", "wheel", "scroll", "touchstart"] as const;
 
 function focusLater(id: string) {
   window.setTimeout(() => document.getElementById(id)?.focus(), 0);
@@ -60,10 +67,18 @@ function focusLater(id: string) {
 /**
  * The week's input, always in the order of the Mass, then the deck to make: Thứ Năm or Chúa Nhật,
  * its file name and first-slide picture. "Tạo PowerPoint" saves the input (the first time, as a
- * new week) and builds that one deck on the server.
+ * new week) and builds that one deck on the server. "Lưu nháp" saves it as it is, complete or not;
+ * the form also does so on its own when the admin goes to another page or leaves it unused for 3
+ * minutes. A new week saved this way gets its address through onCreated.
  */
-export function WeeklyForm({ presentation }: { presentation: WeeklyPresentation | null }) {
-  const { t } = useI18n();
+export function WeeklyForm({
+  presentation,
+  onCreated,
+}: {
+  presentation: WeeklyPresentation | null;
+  onCreated: (id: number) => void;
+}) {
+  const { t, locale } = useI18n();
   const navigate = useNavigate();
   const queryClient = useQueryClient();
   const [values, setValues] = useState<WeeklyValues>(() => (presentation ? valuesFrom(presentation) : emptyValues()));
@@ -72,8 +87,13 @@ export function WeeklyForm({ presentation }: { presentation: WeeklyPresentation 
   const [settings, setSettings] = useState<DeckSettings>(() => deckSettingsFrom(presentation));
   const [uploading, setUploading] = useState(false);
   const [pending, setPending] = useState<Pending>(null);
+  const [saving, setSaving] = useState<DraftMode | null>(null);
+  const [draftStatus, setDraftStatus] = useState<DraftStatus>(null);
+  const [leaving, setLeaving] = useState<Leaving>(null);
   const [deleting, setDeleting] = useState<"confirm" | "deleting" | null>(null);
+  // The fields stay usable while a draft is saved; only the buttons wait.
   const busy = pending !== null || deleting === "deleting";
+  const acting = busy || uploading || saving !== null;
   // The field to focus after a refused request, once the form is enabled again (a disabled field
   // cannot take the focus).
   const focusAfterRequest = useRef<string | null>(null);
@@ -83,9 +103,64 @@ export function WeeklyForm({ presentation }: { presentation: WeeklyPresentation 
     focusAfterRequest.current = null;
   });
 
-  const changed = presentation ? !sameInput(values, presentation) : hasInput(values);
-  // A picture uploaded or a name typed but not used yet is also lost when leaving.
-  const { blocker, allowLeave } = useLeaveGuard(changed || settingsChanged(settings, deckSettingsFrom(presentation)));
+  // The input differs from the one the files were made from.
+  const changed = presentation ? !sameInput(values, presentation) : false;
+  // Something not saved yet: the input, the day, a picture uploaded or a name typed.
+  const unsaved = unsavedWork(values, settings, presentation);
+  const { blocker, allowLeave } = useLeaveGuard(unsaved);
+
+  // Unused for IDLE_SAVE_MS (nothing typed, clicked, scrolled): the draft is saved, once per pause.
+  const lastActivity = useRef(0);
+  const idleSavedFor = useRef(0);
+  const saveWhenIdle = useEffectEvent(() => {
+    const since = lastActivity.current;
+    if (!unsaved || acting || blocker.state === "blocked") return;
+    if (Date.now() - since < IDLE_SAVE_MS || idleSavedFor.current === since) return;
+    idleSavedFor.current = since;
+    void saveDraft("idle");
+  });
+  useEffect(() => {
+    const mark = () => {
+      lastActivity.current = Date.now();
+    };
+    mark();
+    for (const name of ACTIVITY_EVENTS) window.addEventListener(name, mark, { capture: true, passive: true });
+    const timer = window.setInterval(() => saveWhenIdle(), 5000);
+    return () => {
+      for (const name of ACTIVITY_EVENTS) window.removeEventListener(name, mark, { capture: true });
+      window.clearInterval(timer);
+    };
+  }, []);
+
+  // Going to another page: the draft is saved first, then the page changes. A draft being saved
+  // is waited for; while a deck is made or a picture uploaded, or if saving fails, the admin chooses.
+  const leaveAfterSaving = useEffectEvent(async () => {
+    if (leaving !== null || saving !== null) return;
+    if (busy || uploading) {
+      setLeaving("busy");
+      return;
+    }
+    if (!unsaved) {
+      allowLeave();
+      blocker.proceed?.();
+      return;
+    }
+    setLeaving("saving");
+    const failure = await saveDraft("leave");
+    if (failure) {
+      setLeaving({ error: failure });
+      return;
+    }
+    toast.success(t("presentations.draftAutoSaved"));
+    setLeaving(null);
+    allowLeave();
+    blocker.proceed?.();
+  });
+  useEffect(() => {
+    if (blocker.state !== "blocked") return;
+    const timer = window.setTimeout(() => void leaveAfterSaving(), 0);
+    return () => window.clearTimeout(timer);
+  }, [blocker.state, saving]);
 
   function clearError(field: string) {
     setErrors((current) => {
@@ -154,24 +229,34 @@ export function WeeklyForm({ presentation }: { presentation: WeeklyPresentation 
     clearError("coverImageId");
   }
 
+  /** The week as the server now keeps it: shown everywhere, and the form goes on with it. */
+  async function keepSaved(result: WeeklyPresentation, sent: DeckSettings) {
+    await queryClient.cancelQueries({ queryKey: keys.presentation(result.id) });
+    queryClient.setQueryData(keys.presentation(result.id), result);
+    void queryClient.invalidateQueries({ queryKey: keys.presentationDrafts });
+    void queryClient.invalidateQueries({ queryKey: ["activity"] });
+    // The name as the server keeps it ("a/b" becomes "a-b"), unless it was changed meanwhile.
+    setSettings((current) => (current === sent ? deckSettingsFrom(result) : current));
+  }
+
   /** Builds one deck: the one set up in the form, or a failed file again with its own settings. */
   async function generate(deck: DeckSettings, which: Exclude<Pending, null>) {
-    if (busy || uploading) return;
+    if (acting) return;
     setPending(which);
     setFormError(null);
     setErrors({});
     try {
       const body = generateInput(values, deck, presentation?.id ?? null);
       const result = await api<WeeklyPresentation>("/presentations/generate", { method: "POST", body });
-      queryClient.setQueryData(keys.presentation(result.id), result);
+      await keepSaved(result, deck);
       void queryClient.invalidateQueries({ queryKey: ["presentation-history"] });
-      void queryClient.invalidateQueries({ queryKey: ["activity"] });
+      setDraftStatus(null);
       if (result.generations[0]?.status === "failed") toast.error(t("presentations.failed"));
       else toast.success(t("presentations.created", { name: result.generations[0]?.fileName ?? "" }));
       if (presentation?.id !== result.id) {
         // The new week now has an address: /presentations/<id>.
         allowLeave();
-        navigate(`/presentations/${result.id}`, { replace: true });
+        onCreated(result.id);
       }
     } catch (error) {
       const failure = errorOf(error);
@@ -184,6 +269,41 @@ export function WeeklyForm({ presentation }: { presentation: WeeklyPresentation 
     }
   }
 
+  /**
+   * Saves the week as it is, with the deck set up ("Lưu nháp"). Returns the error, if any: the
+   * button shows it like "Tạo PowerPoint"; saving on its own only marks the fields concerned.
+   */
+  async function saveDraft(mode: DraftMode): Promise<ActionError | null> {
+    setSaving(mode);
+    if (mode === "manual") setFormError(null);
+    try {
+      const body = generateInput(values, settings, presentation?.id ?? null);
+      const result = await api<WeeklyPresentation>("/presentations/draft", { method: "POST", body });
+      await keepSaved(result, settings);
+      setDraftStatus({ saved: result.updatedAt, auto: mode !== "manual" });
+      if (mode === "manual") toast.success(t("presentations.draftSaved"));
+      if (mode !== "leave" && presentation?.id !== result.id) {
+        allowLeave();
+        onCreated(result.id);
+      }
+      return null;
+    } catch (error) {
+      const failure = errorOf(error);
+      setErrors((current) => ({ ...current, ...failure.fieldErrors }));
+      if (mode === "manual") {
+        setDraftStatus(null);
+        setFormError(failure);
+        const first = fieldOrder(values).find((field) => failure.fieldErrors?.[field]);
+        if (first) focusAfterRequest.current = fieldElementId(first);
+      } else {
+        setDraftStatus({ error: failure });
+      }
+      return failure;
+    } finally {
+      setSaving(null);
+    }
+  }
+
   async function deleteWeek() {
     if (!presentation) return;
     setDeleting("deleting");
@@ -191,6 +311,7 @@ export function WeeklyForm({ presentation }: { presentation: WeeklyPresentation 
       await api(`/presentations/${presentation.id}`, { method: "DELETE" });
       toast.success(t("presentations.deleted"));
       void queryClient.invalidateQueries({ queryKey: ["presentation-history"] });
+      void queryClient.invalidateQueries({ queryKey: keys.presentationDrafts });
       void queryClient.invalidateQueries({ queryKey: ["activity"] });
       allowLeave();
       navigate("/presentations", { replace: true });
@@ -357,6 +478,15 @@ export function WeeklyForm({ presentation }: { presentation: WeeklyPresentation 
   }
 
   const files = presentation ? latestFiles(presentation) : [];
+  const autoSaveError = draftStatus && "error" in draftStatus && unsaved ? draftStatus.error : null;
+  let status: string | null = null;
+  if (pending !== null) status = t("presentations.generating");
+  else if (saving !== null) status = t("presentations.savingDraft");
+  else if (autoSaveError) status = t("presentations.draftAutoSaveFailed", { reason: t(autoSaveError.message, autoSaveError.params) });
+  else if (draftStatus && "saved" in draftStatus && !unsaved) {
+    const time = formatTime(draftStatus.saved, locale);
+    status = t(draftStatus.auto ? "presentations.draftAutoSavedAt" : "presentations.draftSavedAt", { time });
+  }
 
   return (
     <div className="space-y-6">
@@ -370,7 +500,7 @@ export function WeeklyForm({ presentation }: { presentation: WeeklyPresentation 
                 size="sm"
                 className="text-red-700 hover:bg-red-50 hover:text-red-800"
                 onClick={() => setDeleting("confirm")}
-                disabled={busy}
+                disabled={busy || saving !== null}
                 icon={<Trash2 className="size-4" aria-hidden />}
               >
                 {t("common.delete")}
@@ -453,27 +583,41 @@ export function WeeklyForm({ presentation }: { presentation: WeeklyPresentation 
           </Row>
           </div>
         </div>
-        <div className="space-y-4 border-t border-stone-200 px-5 py-4">
+        <div className="space-y-3 border-t border-stone-200 px-5 py-4">
           {formError ? <FormAlert>{t(formError.message, formError.params)}</FormAlert> : null}
-          <Button
-            size="lg"
-            onClick={() => generate(settings, "form")}
-            loading={pending === "form"}
-            disabled={busy || uploading}
-            icon={<FileText className="size-5" aria-hidden />}
-          >
-            {t("presentations.generate")}
-          </Button>
-          <p role="status" className="text-sm text-stone-600 empty:hidden">
-            {pending !== null ? t("presentations.generating") : null}
+          <div className="flex flex-wrap items-center gap-3">
+            <Button
+              size="lg"
+              onClick={() => generate(settings, "form")}
+              loading={pending === "form"}
+              disabled={acting}
+              icon={<FileText className="size-5" aria-hidden />}
+            >
+              {t("presentations.generate")}
+            </Button>
+            <Button
+              size="lg"
+              variant="secondary"
+              onClick={() => void saveDraft("manual")}
+              loading={saving === "manual"}
+              disabled={acting || !unsaved}
+              icon={<Save className="size-5" aria-hidden />}
+            >
+              {t("presentations.saveDraft")}
+            </Button>
+          </div>
+          <p role="status" className={cn("text-sm empty:hidden", autoSaveError ? "font-medium text-amber-900" : "text-stone-600")}>
+            {status}
           </p>
+          <p className="text-sm text-stone-600">{t("presentations.draftHelp")}</p>
         </div>
       </Card>
 
       {presentation && files.length > 0 ? (
         <Card>
           <CardHeader title={t("presentations.results")} />
-          {changed ? (
+          {/* The form differs from the saved input, or a draft changed it since every file shown. */}
+          {changed || files.every((file) => !file.current) ? (
             <p className="mx-5 mt-4 flex items-start gap-1.5 rounded-lg bg-amber-50 px-3 py-2 text-sm font-medium text-amber-900">
               <TriangleAlert className="mt-0.5 size-4 shrink-0" aria-hidden />
               {t("presentations.changed")}
@@ -484,7 +628,7 @@ export function WeeklyForm({ presentation }: { presentation: WeeklyPresentation 
               <FileRow
                 key={file.id}
                 file={file}
-                busy={busy || uploading}
+                busy={acting}
                 retrying={pending === file.id}
                 onRetry={() => generate(settingsOf(file), file.id)}
               />
@@ -503,7 +647,30 @@ export function WeeklyForm({ presentation }: { presentation: WeeklyPresentation 
       >
         <p>{t("presentations.deleteText")}</p>
       </ConfirmDialog>
-      <LeaveDialog blocker={blocker} text={t("presentations.unsavedText")} />
+      <ConfirmDialog
+        open={blocker.state === "blocked" && leaving !== null && leaving !== "saving"}
+        onClose={() => {
+          setLeaving(null);
+          blocker.reset?.();
+        }}
+        title={t("unsaved.title")}
+        confirmLabel={t("unsaved.leave")}
+        cancelLabel={t("unsaved.stay")}
+        onConfirm={() => {
+          setLeaving(null);
+          allowLeave();
+          blocker.proceed?.();
+        }}
+      >
+        {leaving !== null && typeof leaving === "object" ? (
+          <>
+            <p className="font-medium text-red-800">{t(leaving.error.message, leaving.error.params)}</p>
+            <p>{t("presentations.leaveFailedText")}</p>
+          </>
+        ) : (
+          <p>{t("presentations.leaveBusyText")}</p>
+        )}
+      </ConfirmDialog>
     </div>
   );
 }

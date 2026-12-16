@@ -283,13 +283,18 @@ MAX_HIEP_LE_SONGS = 5
 
 class WeeklyPresentation(Base):
     """One week's input for the PowerPoint decks: the songs (by id, never a copy of their lyrics)
-    and the Đáp ca and Alleluia text typed for that week.
+    and the Đáp ca and Alleluia text typed for that week, with the deck to make from it.
 
     Each song section has its first song in its own column; the songs sung after it (Hiệp lễ can
-    have several) are rows of weekly_presentation_songs."""
+    have several) are rows of weekly_presentation_songs. A draft ("Lưu nháp") can leave any of
+    them empty: the input is complete only when a deck is made from it."""
 
     __tablename__ = "weekly_presentations"
-    __table_args__ = (CheckConstraint("revision >= 1", name="revision"), {"sqlite_autoincrement": True})
+    __table_args__ = (
+        CheckConstraint("revision >= 1", name="revision"),
+        CheckConstraint("presentation_type in ('THU_NAM', 'CN')", name="presentation_type"),
+        {"sqlite_autoincrement": True},
+    )
 
     id: Mapped[int] = mapped_column(BigId, primary_key=True)
     nhap_le_song_id: Mapped[int | None] = _song_slot()
@@ -301,6 +306,13 @@ class WeeklyPresentation(Base):
     alleluia_text: Mapped[str] = mapped_column(Text, default="")
     # Goes up by one on every change: generated files built from an older revision are outdated.
     revision: Mapped[int] = mapped_column(default=1)
+    # The deck last made or saved with the draft: Thứ 5 or CN, its file name (without ".pptx";
+    # None for the usual name) and the first slide's picture. None for weeks saved before drafts.
+    presentation_type: Mapped[str | None] = mapped_column(String(10))
+    file_name: Mapped[str | None] = mapped_column(String(100))
+    # No foreign key: SQLite cannot add one to an existing table without rebuilding it (migration
+    # 0005). A picture is only deleted when no week and no file uses it.
+    cover_image_id: Mapped[int | None] = mapped_column(BigId, index=True)
     created_at: Mapped[datetime] = mapped_column(default=utcnow, index=True)
     updated_at: Mapped[datetime] = mapped_column(default=utcnow)
     created_by: Mapped[int | None] = mapped_column(BigId, ForeignKey("users.id", ondelete="SET NULL"), index=True)
@@ -356,7 +368,7 @@ class WeeklyPresentationSong(Base):
 
 class PresentationImage(Base):
     """A picture uploaded for the first slide of a deck, where it is the background. Stored
-    already cropped to 16:9; removed a day after upload if no deck was made with it."""
+    already cropped to 16:9; removed a day after upload if no deck or draft uses it."""
 
     __tablename__ = "presentation_images"
     __table_args__ = ({"sqlite_autoincrement": True},)
