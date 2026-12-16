@@ -29,6 +29,7 @@ from thanhca.models import (
     AuditLog,
     Category,
     PresentationGeneration,
+    PresentationImage,
     Song,
     User,
     UserSession,
@@ -80,6 +81,7 @@ def clean(app) -> Iterator[None]:
         for table in (
             AuditLog,
             PresentationGeneration,
+            PresentationImage,
             WeeklyPresentation,
             Attachment,
             Song,

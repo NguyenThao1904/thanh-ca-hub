@@ -5,12 +5,12 @@ import { useNavigate } from "react-router";
 import { toast } from "sonner";
 import { api, errorOf, type ActionError } from "@/api/client";
 import { keys } from "@/api/queries";
-import type { GenerateInput, Generation, PresentationType, SongRef, SongSection, WeeklyPresentation } from "@/api/types";
+import type { Generation, PresentationType, SongRef, SongSection, WeeklyPresentation } from "@/api/types";
 import { Badge } from "@/components/ui/badge";
 import { Button, buttonClasses } from "@/components/ui/button";
 import { Card, CardHeader } from "@/components/ui/card";
 import { ConfirmDialog } from "@/components/ui/dialog";
-import { Field, FormAlert, Input, Textarea } from "@/components/ui/field";
+import { Field, FieldError, FormAlert, Input, Textarea } from "@/components/ui/field";
 import { IconButton } from "@/components/ui/icon-button";
 import { LeaveDialog, useLeaveGuard } from "@/components/ui/leave-guard";
 import { formatBytes } from "@/lib/files";
@@ -18,40 +18,49 @@ import { formatDateTime } from "@/lib/format";
 import { useI18n } from "@/lib/i18n/client";
 import { localeTag, type MessageKey } from "@/lib/i18n/config";
 import {
-  bothReady,
+  deckSettingsFrom,
+  DEFAULT_FILE_NAMES,
   emptyValues,
   fieldElementId,
   fieldOrder,
   fileUrl,
+  generateInput,
   hasInput,
   isSongSection,
   latestFiles,
+  MAX_FILE_NAME_LENGTH,
   MAX_SONGS,
   moveItem,
+  PRESENTATION_TYPES,
   sameInput,
+  settingsChanged,
+  settingsOf,
   songField,
   songSlot,
   valuesFrom,
   WEEKLY_ROWS,
   warningText,
-  weeklyInput,
-  zipUrl,
+  withType,
+  type DeckSettings,
   type SongSlot,
   type WeeklyRow,
   type WeeklyValues,
 } from "@/lib/presentations";
 import { cn } from "@/lib/utils";
+import { CoverPicker } from "./cover-picker";
 import { SongPicker } from "./song-picker";
 
-type Pending = PresentationType | "both" | null;
+/** "form": the Tạo PowerPoint button; a number: the file being made again. */
+type Pending = "form" | number | null;
 
 function focusLater(id: string) {
   window.setTimeout(() => document.getElementById(id)?.focus(), 0);
 }
 
 /**
- * The week's input, always in the order of the Mass, and the three actions. Each action saves
- * the input (the first time, as a new week) and builds the requested decks on the server.
+ * The week's input, always in the order of the Mass, then the deck to make: Thứ Năm or Chúa Nhật,
+ * its file name and first-slide picture. "Tạo PowerPoint" saves the input (the first time, as a
+ * new week) and builds that one deck on the server.
  */
 export function WeeklyForm({ presentation }: { presentation: WeeklyPresentation | null }) {
   const { t } = useI18n();
@@ -60,6 +69,8 @@ export function WeeklyForm({ presentation }: { presentation: WeeklyPresentation 
   const [values, setValues] = useState<WeeklyValues>(() => (presentation ? valuesFrom(presentation) : emptyValues()));
   const [errors, setErrors] = useState<Record<string, MessageKey>>({});
   const [formError, setFormError] = useState<ActionError | null>(null);
+  const [settings, setSettings] = useState<DeckSettings>(() => deckSettingsFrom(presentation));
+  const [uploading, setUploading] = useState(false);
   const [pending, setPending] = useState<Pending>(null);
   const [deleting, setDeleting] = useState<"confirm" | "deleting" | null>(null);
   const busy = pending !== null || deleting === "deleting";
@@ -73,7 +84,8 @@ export function WeeklyForm({ presentation }: { presentation: WeeklyPresentation 
   });
 
   const changed = presentation ? !sameInput(values, presentation) : hasInput(values);
-  const { blocker, allowLeave } = useLeaveGuard(changed);
+  // A picture uploaded or a name typed but not used yet is also lost when leaving.
+  const { blocker, allowLeave } = useLeaveGuard(changed || settingsChanged(settings, deckSettingsFrom(presentation)));
 
   function clearError(field: string) {
     setErrors((current) => {
@@ -126,20 +138,36 @@ export function WeeklyForm({ presentation }: { presentation: WeeklyPresentation 
     clearError(field);
   }
 
-  async function generate(types: PresentationType[], which: Pending) {
-    if (busy) return;
+  function setType(type: PresentationType) {
+    setSettings((current) => withType(current, type));
+    clearError("presentationType");
+    clearError("fileName");
+  }
+
+  function setFileName(fileName: string) {
+    setSettings((current) => ({ ...current, fileName }));
+    clearError("fileName");
+  }
+
+  function setCover(coverImageId: number | null) {
+    setSettings((current) => ({ ...current, coverImageId }));
+    clearError("coverImageId");
+  }
+
+  /** Builds one deck: the one set up in the form, or a failed file again with its own settings. */
+  async function generate(deck: DeckSettings, which: Exclude<Pending, null>) {
+    if (busy || uploading) return;
     setPending(which);
     setFormError(null);
     setErrors({});
     try {
-      const body: GenerateInput = { ...weeklyInput(values), presentationId: presentation?.id ?? null, types };
+      const body = generateInput(values, deck, presentation?.id ?? null);
       const result = await api<WeeklyPresentation>("/presentations/generate", { method: "POST", body });
       queryClient.setQueryData(keys.presentation(result.id), result);
       void queryClient.invalidateQueries({ queryKey: ["presentation-history"] });
       void queryClient.invalidateQueries({ queryKey: ["activity"] });
-      const batch = result.generations.filter((file) => file.batch === result.generations[0]?.batch);
-      if (batch.some((file) => file.status === "failed")) toast.error(t("presentations.someFailed"));
-      else toast.success(t("presentations.created"));
+      if (result.generations[0]?.status === "failed") toast.error(t("presentations.failed"));
+      else toast.success(t("presentations.created", { name: result.generations[0]?.fileName ?? "" }));
       if (presentation?.id !== result.id) {
         // The new week now has an address: /presentations/<id>.
         allowLeave();
@@ -351,38 +379,100 @@ export function WeeklyForm({ presentation }: { presentation: WeeklyPresentation 
           }
         />
         <div className="divide-y divide-stone-100">{WEEKLY_ROWS.map(row)}</div>
+        <div className="border-t border-stone-200 bg-stone-50/70">
+          <h3 className="px-5 pt-4 text-sm font-semibold tracking-wide text-stone-600 uppercase">{t("presentations.deck")}</h3>
+          <div className="divide-y divide-stone-100">
+          <Row heading={t("presentations.deckType")} headingId="weekly-presentationType-label">
+            <div role="radiogroup" aria-labelledby="weekly-presentationType-label" className="grid gap-2 sm:max-w-xl sm:grid-cols-2">
+              {PRESENTATION_TYPES.map((type, index) => (
+                <label
+                  key={type}
+                  className={cn(
+                    "flex cursor-pointer items-start gap-2.5 rounded-lg border bg-white px-3 py-2.5",
+                    settings.type === type ? "border-brand-500 ring-2 ring-brand-500/20" : "border-stone-200 hover:border-stone-300",
+                    busy && "cursor-not-allowed opacity-70",
+                  )}
+                >
+                  <input
+                    id={index === 0 ? fieldElementId("presentationType") : undefined}
+                    type="radio"
+                    name="weekly-presentationType"
+                    className="mt-1 size-4 accent-brand-800"
+                    checked={settings.type === type}
+                    onChange={() => setType(type)}
+                    disabled={busy}
+                  />
+                  <span className="min-w-0">
+                    <span className="block text-[15px] font-semibold text-stone-900">{t(`presentations.type.${type}`)}</span>
+                    <span className="block text-sm text-stone-600">{t(`presentations.typeHelp.${type}`)}</span>
+                  </span>
+                </label>
+              ))}
+            </div>
+            {errors.presentationType ? <FieldError>{t(errors.presentationType)}</FieldError> : null}
+          </Row>
+          <Row heading={t("presentations.fileName")} htmlFor={fieldElementId("fileName")}>
+            <div className="space-y-1.5">
+              <div className="flex sm:max-w-sm">
+                <Input
+                  id={fieldElementId("fileName")}
+                  value={settings.fileName}
+                  onChange={(event) => setFileName(event.target.value)}
+                  placeholder={DEFAULT_FILE_NAMES[settings.type]}
+                  maxLength={MAX_FILE_NAME_LENGTH}
+                  disabled={busy}
+                  autoComplete="off"
+                  spellCheck={false}
+                  aria-invalid={errors.fileName ? true : undefined}
+                  aria-describedby={["weekly-fileName-hint", errors.fileName ? "weekly-fileName-error" : null].filter(Boolean).join(" ")}
+                  className="min-w-0 rounded-r-none font-medium"
+                />
+                <span
+                  aria-hidden
+                  className="inline-flex h-11 shrink-0 items-center rounded-r-lg border border-l-0 border-stone-300 bg-stone-100 px-3 text-stone-600"
+                >
+                  .pptx
+                </span>
+              </div>
+              <p id="weekly-fileName-hint" className="text-sm text-stone-600">
+                {t("presentations.fileNameHelp", { name: DEFAULT_FILE_NAMES[settings.type] })}
+              </p>
+              {errors.fileName ? <FieldError id="weekly-fileName-error">{t(errors.fileName)}</FieldError> : null}
+            </div>
+          </Row>
+          <Row heading={t("presentations.cover")}>
+            <CoverPicker
+              id={fieldElementId("coverImageId")}
+              type={settings.type}
+              imageId={settings.coverImageId}
+              onChange={setCover}
+              error={errors.coverImageId}
+              disabled={busy}
+              onUploadingChange={setUploading}
+            />
+          </Row>
+          </div>
+        </div>
         <div className="space-y-4 border-t border-stone-200 px-5 py-4">
           {formError ? <FormAlert>{t(formError.message, formError.params)}</FormAlert> : null}
-          <div className="flex flex-wrap gap-2">
-            <Button variant="secondary" size="lg" onClick={() => generate(["THU_NAM"], "THU_NAM")} loading={pending === "THU_NAM"} disabled={busy}>
-              {t("presentations.generateThu")}
-            </Button>
-            <Button variant="secondary" size="lg" onClick={() => generate(["CN"], "CN")} loading={pending === "CN"} disabled={busy}>
-              {t("presentations.generateCn")}
-            </Button>
-            <Button size="lg" onClick={() => generate(["THU_NAM", "CN"], "both")} loading={pending === "both"} disabled={busy}>
-              {t("presentations.generateBoth")}
-            </Button>
-          </div>
+          <Button
+            size="lg"
+            onClick={() => generate(settings, "form")}
+            loading={pending === "form"}
+            disabled={busy || uploading}
+            icon={<FileText className="size-5" aria-hidden />}
+          >
+            {t("presentations.generate")}
+          </Button>
           <p role="status" className="text-sm text-stone-600 empty:hidden">
-            {pending ? t("presentations.generating") : null}
+            {pending !== null ? t("presentations.generating") : null}
           </p>
         </div>
       </Card>
 
       {presentation && files.length > 0 ? (
         <Card>
-          <CardHeader
-            title={t("presentations.results")}
-            actions={
-              bothReady(presentation) ? (
-                <a href={zipUrl(presentation.id)} download className={buttonClasses({ size: "sm" })}>
-                  <Download className="size-4" aria-hidden />
-                  {t("presentations.downloadBoth")}
-                </a>
-              ) : null
-            }
-          />
+          <CardHeader title={t("presentations.results")} />
           {changed ? (
             <p className="mx-5 mt-4 flex items-start gap-1.5 rounded-lg bg-amber-50 px-3 py-2 text-sm font-medium text-amber-900">
               <TriangleAlert className="mt-0.5 size-4 shrink-0" aria-hidden />
@@ -394,9 +484,9 @@ export function WeeklyForm({ presentation }: { presentation: WeeklyPresentation 
               <FileRow
                 key={file.id}
                 file={file}
-                busy={busy}
-                retrying={pending === file.presentationType}
-                onRetry={() => generate([file.presentationType], file.presentationType)}
+                busy={busy || uploading}
+                retrying={pending === file.id}
+                onRetry={() => generate(settingsOf(file), file.id)}
               />
             ))}
           </ul>
@@ -418,15 +508,29 @@ export function WeeklyForm({ presentation }: { presentation: WeeklyPresentation 
   );
 }
 
-function Row({ heading, htmlFor, children }: { heading: string; htmlFor?: string; children: ReactNode }) {
+function Row({
+  heading,
+  htmlFor,
+  headingId,
+  className,
+  children,
+}: {
+  heading: string;
+  htmlFor?: string;
+  headingId?: string;
+  className?: string;
+  children: ReactNode;
+}) {
   return (
-    <div className="grid gap-2 px-5 py-4 sm:grid-cols-[9.5rem_1fr] sm:gap-4">
+    <div className={cn("grid gap-2 px-5 py-4 sm:grid-cols-[9.5rem_1fr] sm:gap-4", className)}>
       {htmlFor ? (
         <label htmlFor={htmlFor} className="text-[15px] font-semibold text-stone-900 sm:pt-2.5">
           {heading}
         </label>
       ) : (
-        <h3 className="text-[15px] font-semibold text-stone-900 sm:pt-2.5">{heading}</h3>
+        <h3 id={headingId} className="text-[15px] font-semibold text-stone-900 sm:pt-2.5">
+          {heading}
+        </h3>
       )}
       <div className="min-w-0">{children}</div>
     </div>

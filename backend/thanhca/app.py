@@ -16,7 +16,7 @@ from starlette.types import ASGIApp, Message, Receive, Scope, Send
 from .config import Settings
 from .db import Database, run_migrations
 from .errors import error_response, install_error_handlers, not_found
-from .files import MAX_IMPORT_REQUEST_BYTES, MAX_UPLOAD_REQUEST_BYTES
+from .files import MAX_IMAGE_REQUEST_BYTES, MAX_IMPORT_REQUEST_BYTES, MAX_UPLOAD_REQUEST_BYTES
 from .routers import admin, auth, presentations, songs
 from .security import LoginLimiter
 from .services import songs as song_service
@@ -34,6 +34,7 @@ MAX_JSON_BODY_BYTES = 1024 * 1024
 _BODY_LIMITS = {
     "/api/uploads": (MAX_UPLOAD_REQUEST_BYTES, "25 MB"),
     "/api/presentation-import": (MAX_IMPORT_REQUEST_BYTES, "40 MB"),
+    "/api/presentation-images": (MAX_IMAGE_REQUEST_BYTES, "20 MB"),
 }
 
 

@@ -16,12 +16,16 @@ MAX_IMAGE_BYTES = 20 * 1024 * 1024
 MAX_PDF_BYTES = 25 * 1024 * 1024
 # Upper bound for a whole upload request (file plus form fields).
 MAX_UPLOAD_REQUEST_BYTES = MAX_PDF_BYTES + 1024 * 1024
+# A picture for the first slide of a weekly deck (one file per request).
+MAX_IMAGE_REQUEST_BYTES = MAX_IMAGE_BYTES + 1024 * 1024
 # Old PowerPoint files imported for their lyrics (read, never stored).
 MAX_IMPORT_BYTES = 40 * 1024 * 1024
 MAX_IMPORT_REQUEST_BYTES = MAX_IMPORT_BYTES + 1024 * 1024
 
-# Song files, and generated weekly decks.
-STORAGE_KEY = re.compile(r"songs/[0-9a-f]{32}\.(?:jpg|png|webp|pdf)|presentations/[0-9a-f]{32}\.pptx")
+# Song files, generated weekly decks, and the pictures of their first slide.
+STORAGE_KEY = re.compile(
+    r"songs/[0-9a-f]{32}\.(?:jpg|png|webp|pdf)|presentations/[0-9a-f]{32}\.pptx|presentation-images/[0-9a-f]{32}\.jpg"
+)
 
 
 def max_bytes(file_type: str) -> int:
@@ -48,6 +52,10 @@ def new_storage_key(mime_type: str) -> str:
 
 def new_presentation_key() -> str:
     return f"presentations/{secrets.token_hex(16)}.pptx"
+
+
+def new_cover_image_key() -> str:
+    return f"presentation-images/{secrets.token_hex(16)}.jpg"
 
 
 def clean_file_name(name: str | None, fallback: str) -> str:

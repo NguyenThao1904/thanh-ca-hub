@@ -1,15 +1,17 @@
-"""Weekly PowerPoint decks: the form's input, generation, partial failure, history, downloads."""
+"""Weekly PowerPoint decks: the form's input, generation, file names, cover pictures, history, downloads."""
 
 from __future__ import annotations
 
 import io
-import zipfile
+from datetime import timedelta
 
 import pytest
+from PIL import Image
 from pptx import Presentation
+from pptx.oxml.ns import qn
 from sqlalchemy import func, select
 
-from thanhca.models import AuditLog, Song, WeeklyPresentation, WeeklyPresentationSong
+from thanhca.models import AuditLog, PresentationImage, Song, WeeklyPresentation, WeeklyPresentationSong
 from thanhca.services import presentations as service
 
 from helpers import error_of
@@ -66,8 +68,8 @@ def week_input(songs: dict[str, int], **overrides) -> dict:
     return values
 
 
-def generate(client, songs, types, presentation_id=None, **overrides):
-    body = {**week_input(songs, **overrides), "types": types}
+def generate(client, songs, presentation_type="THU_NAM", presentation_id=None, **overrides):
+    body = {**week_input(songs, **overrides), "presentationType": presentation_type}
     if presentation_id is not None:
         body["presentationId"] = presentation_id
     return client.post("/api/presentations/generate", json=body)
@@ -83,8 +85,27 @@ def slide_texts(prs: Presentation) -> list[str]:
     return [" | ".join(shape.text_frame.text for shape in slide.shapes if shape.has_text_frame) for slide in prs.slides]
 
 
-def test_generating_both_decks_from_one_input(app, admin, week_songs):
-    response = generate(admin, week_songs, ["CN", "THU_NAM"])
+def png(width: int, height: int, color="red", mode="RGB") -> bytes:
+    buffer = io.BytesIO()
+    Image.new(mode, (width, height), color).save(buffer, "PNG")
+    return buffer.getvalue()
+
+
+def upload_picture(client, data: bytes, name="bìa.png"):
+    return client.post("/api/presentation-images", files={"file": (name, data, "image/png")})
+
+
+def background_picture(prs: Presentation, slide_index: int = 0) -> Image.Image | None:
+    """The picture fill of a slide's own background, if it has one."""
+    slide = prs.slides[slide_index]
+    blip = slide._element.find(f"{qn('p:cSld')}/{qn('p:bg')}/{qn('p:bgPr')}/{qn('a:blipFill')}/{qn('a:blip')}")
+    if blip is None:
+        return None
+    return Image.open(io.BytesIO(slide.part.related_part(blip.get(qn("r:embed"))).blob))
+
+
+def test_one_click_makes_one_deck_from_the_week(app, admin, week_songs):
+    response = generate(admin, week_songs, "THU_NAM")
     assert response.status_code == 200, response.text
     week = response.json()
     assert week["revision"] == 1
@@ -93,44 +114,131 @@ def test_generating_both_decks_from_one_input(app, admin, week_songs):
     assert [song["id"] for song in week["hiepLe"]] == [week_songs["hiepLe"]]
     assert week["dapCaTitle"] == "Tv 144"
 
-    # Newest first: CN was generated after THỨ NĂM, in one batch.
-    cn, thu_nam = week["generations"]
-    assert (thu_nam["presentationType"], cn["presentationType"]) == ("THU_NAM", "CN")
-    assert thu_nam["batch"] == cn["batch"]
-    assert [thu_nam["status"], cn["status"]] == ["succeeded", "succeeded"]
-    assert (thu_nam["fileName"], cn["fileName"]) == ("THỨ NĂM.pptx", "CN.pptx")
-    assert (thu_nam["templateVersion"], cn["templateVersion"]) == ("THU_NAM_v1", "CN_v1")
-    assert thu_nam["current"] and cn["current"]
+    (thu_nam,) = week["generations"]
+    assert thu_nam["presentationType"] == "THU_NAM"
+    assert thu_nam["status"] == "succeeded"
+    assert thu_nam["fileName"] == "THỨ 5.pptx"
+    assert thu_nam["templateVersion"] == "THU_NAM_v2"
+    assert thu_nam["current"] is True
+    assert thu_nam["coverImageId"] is None
 
-    # cover, 3 slides per song x 4 songs (ĐK, 1, 1 tiếp, ĐK), Đáp ca, Alleluia, separators.
+    # cover, 4 slides per song x 4 songs (ĐK, 1, 1 tiếp, ĐK), Đáp ca, Alleluia, separators.
     assert thu_nam["slideCount"] == 1 + 4 * 4 + 1 + 1 + 4
-    assert cn["slideCount"] == thu_nam["slideCount"] + 1  # CN also separates Đáp ca from Alleluia
-
-    texts = slide_texts(deck(admin, week["id"], thu_nam))
+    prs = deck(admin, week["id"], thu_nam)
+    texts = slide_texts(prs)
+    assert texts[0] == "THỨ NĂM TUẦN …\nMÙA …\nNĂM …"
     assert texts[1].startswith("NHẬP LỄ: ")
     assert texts[1].endswith("ĐK: Bài 1 điệp khúc")
     assert texts[2:5] == ["1. Bài 1 lời một", "1. Bài 1 lời một tiếp", "ĐK: Bài 1 điệp khúc"]
     assert texts[5] == ""  # the separator picture
     assert texts[6] == "ĐÁP CA: TV 144 | Chúa nhân ái và từ bi,\nchậm bất bình và giàu ân sủng."
     assert texts[7] == "Alleluia! Alleluia! Lời tung hô Tin Mừng. Alleluia!"
+    assert prs.core_properties.title == "THỨ 5"
 
 
-def test_downloads_have_the_exact_file_names(app, admin, week_songs):
-    week = generate(admin, week_songs, ["THU_NAM", "CN"]).json()
-    cn, thu_nam = week["generations"]
-    response = admin.get(f"/api/presentations/{week['id']}/files/{thu_nam['id']}")
+def test_the_sunday_deck_differs_only_by_its_empty_first_slide(app, admin, week_songs):
+    thu_nam = generate(admin, week_songs, "THU_NAM").json()
+    week = generate(admin, week_songs, "CN", presentation_id=thu_nam["id"]).json()
+    cn, first = week["generations"]
+    assert (cn["presentationType"], cn["fileName"], cn["templateVersion"]) == ("CN", "CN.pptx", "CN_v2")
+    assert cn["slideCount"] == first["slideCount"]
+    cn_deck, thu_nam_deck = deck(admin, week["id"], cn), deck(admin, week["id"], first)
+    assert slide_texts(cn_deck)[0] == ""
+    assert not cn_deck.slides[0].shapes
+    assert not cn_deck.slides[0].has_notes_slide
+    assert thu_nam_deck.slides[0].has_notes_slide
+    assert slide_texts(cn_deck)[1:] == slide_texts(thu_nam_deck)[1:]
+
+
+def test_the_file_name_can_be_changed(app, admin, week_songs):
+    week = generate(admin, week_songs, "CN", fileName="  CN 21/12: Lễ Giáng Sinh.pptx ").json()
+    (file,) = week["generations"]
+    assert file["fileName"] == "CN 21-12- Lễ Giáng Sinh.pptx"
+    response = admin.get(f"/api/presentations/{week['id']}/files/{file['id']}")
     assert response.headers["content-type"] == (
         "application/vnd.openxmlformats-officedocument.presentationml.presentation"
     )
-    assert response.headers["content-disposition"] == "attachment; filename*=utf-8''TH%E1%BB%A8%20N%C4%82M.pptx"
+    assert response.headers["content-disposition"] == (
+        "attachment; filename*=utf-8''CN%2021-12-%20L%E1%BB%85%20Gi%C3%A1ng%20Sinh.pptx"
+    )
+    assert deck(admin, week["id"], file).core_properties.title == "CN 21-12- Lễ Giáng Sinh"
 
-    both = admin.get(f"/api/presentations/{week['id']}/download")
-    assert both.status_code == 200
-    assert both.headers["content-type"] == "application/zip"
-    assert "filename*=UTF-8''TH%E1%BB%A8%20N%C4%82M%20%2B%20CN.zip" in both.headers["content-disposition"]
-    with zipfile.ZipFile(io.BytesIO(both.content)) as archive:
-        assert sorted(archive.namelist()) == ["CN.pptx", "THỨ NĂM.pptx"]
-        assert len(Presentation(io.BytesIO(archive.read("CN.pptx"))).slides) == cn["slideCount"]
+    # Empty: the default name; a name Windows cannot use gets "_".
+    for name, expected in (("   ", "THỨ 5.pptx"), (".pptx", "THỨ 5.pptx"), ("con", "con_.pptx")):
+        week = generate(admin, week_songs, "THU_NAM", presentation_id=week["id"], fileName=name).json()
+        assert week["generations"][0]["fileName"] == expected
+    response = generate(admin, week_songs, "THU_NAM", fileName="x" * 101)
+    assert error_of(response)["fieldErrors"] == {"fileName": "errors.tooLong"}
+
+
+def test_an_uploaded_picture_becomes_the_background_of_the_first_slide(app, admin, week_songs):
+    # A tall picture is cropped around its centre to 16:9; the slide keeps its text on top.
+    picture = Image.new("RGB", (1600, 1800), "blue")
+    picture.paste(Image.new("RGB", (1600, 900), "red"), (0, 450))
+    buffer = io.BytesIO()
+    picture.save(buffer, "PNG")
+    uploaded = upload_picture(admin, buffer.getvalue())
+    assert uploaded.status_code == 201, uploaded.text
+    image = uploaded.json()
+    assert (image["fileName"], image["width"], image["height"]) == ("bìa.png", 1600, 900)
+    shown = admin.get(f"/api/presentation-images/{image['id']}")
+    assert shown.status_code == 200
+    assert shown.headers["content-type"] == "image/jpeg"
+
+    week = generate(admin, week_songs, "THU_NAM", coverImageId=image["id"]).json()
+    file = week["generations"][0]
+    assert file["coverImageId"] == image["id"]
+    prs = deck(admin, week["id"], file)
+    background = background_picture(prs)
+    assert background is not None and background.size == (1600, 900)
+    red, green, blue = background.convert("RGB").getpixel((800, 450))
+    assert red > 200 and green < 60 and blue < 60  # only the red middle is kept
+    assert slide_texts(prs)[0] == "THỨ NĂM TUẦN …\nMÙA …\nNĂM …"
+    assert background_picture(prs, 1) is None
+
+    cn = generate(admin, week_songs, "CN", presentation_id=week["id"], coverImageId=image["id"]).json()
+    cn_deck = deck(admin, week["id"], cn["generations"][0])
+    assert background_picture(cn_deck) is not None
+    assert not cn_deck.slides[0].shapes
+
+
+def test_pictures_are_checked_prepared_and_limited(app, admin, week_songs):
+    large = upload_picture(admin, png(4000, 2250)).json()
+    assert (large["width"], large["height"]) == (2560, 1440)
+    # Transparent parts take the slides' dark blue.
+    clear = upload_picture(admin, png(320, 180, (0, 0, 0, 0), "RGBA")).json()
+    shown = Image.open(io.BytesIO(admin.get(f"/api/presentation-images/{clear['id']}").content))
+    red, green, blue = shown.getpixel((160, 90))
+    assert red < 15 and green < 50 and 70 < blue < 140
+
+    for data in (b"not a picture", b"\x89PNG\r\n\x1a\n broken", png(10, 4)):
+        response = upload_picture(admin, data, "x.png")
+        assert response.status_code == 415, data[:20]
+        assert error_of(response) == {"message": "errors.imageType", "params": {"name": "x.png"}}
+
+    response = generate(admin, week_songs, "THU_NAM", coverImageId=999999)
+    assert error_of(response)["fieldErrors"] == {"coverImageId": "errors.coverImageGone"}
+
+
+def test_unused_pictures_are_removed_after_a_day_and_with_their_week(app, admin, week_songs):
+    used = upload_picture(admin, png(320, 180)).json()
+    unused = upload_picture(admin, png(320, 180, "green")).json()
+    week = generate(admin, week_songs, "CN", coverImageId=used["id"]).json()
+    folder = app.state.settings.uploads_dir / "presentation-images"
+    assert len(list(folder.glob("*.jpg"))) == 2
+
+    with app.state.db.session() as session:
+        for image in session.scalars(select(PresentationImage)):
+            image.created_at = image.created_at - timedelta(days=2)
+        session.commit()
+        assert service.purge_stale_cover_images(session, app.state.storage) == 1
+        assert list(session.scalars(select(PresentationImage.id))) == [used["id"]]
+    assert admin.get(f"/api/presentation-images/{unused['id']}").status_code == 404
+    assert len(list(folder.glob("*.jpg"))) == 1
+
+    assert admin.delete(f"/api/presentations/{week['id']}").status_code == 204
+    assert admin.get(f"/api/presentation-images/{used['id']}").status_code == 404
+    assert list(folder.glob("*.jpg")) == []
 
 
 def test_an_incomplete_week_is_not_generated_and_not_saved(app, admin, week_songs):
@@ -139,14 +247,16 @@ def test_an_incomplete_week_is_not_generated_and_not_saved(app, admin, week_song
     response = generate(
         admin,
         {"nhapLe": week_songs["nhapLe"], "dangLe": without_lyrics, "hiepLe": None},
-        ["THU_NAM", "CN"],
+        "CN",
         dapCaText="   ",
         alleluiaText="",
+        coverImageId=999999,
     )
     assert response.status_code == 422
     assert error_of(response) == {
         "message": "errors.presentationIncomplete",
         "fieldErrors": {
+            "coverImageId": "errors.coverImageGone",
             "dangLe": "errors.songHasNoLyrics",
             "hiepLe": "errors.songRequired",
             "ketLe": "errors.songRequired",
@@ -159,67 +269,62 @@ def test_an_incomplete_week_is_not_generated_and_not_saved(app, admin, week_song
 
 
 def test_the_input_is_checked(admin, week_songs):
-    response = generate(admin, week_songs, [], dapCaText="x" * 3001)
+    response = generate(admin, week_songs, "OTHER", dapCaText="x" * 3001)
     assert response.status_code == 422
-    assert error_of(response)["fieldErrors"] == {"dapCaText": "errors.tooLong", "types": "errors.invalidInput"}
-    assert generate(admin, week_songs, ["THU_NAM", "OTHER"]).status_code == 422
+    assert error_of(response)["fieldErrors"] == {
+        "dapCaText": "errors.tooLong",
+        "presentationType": "errors.invalidInput",
+    }
+    body = {**week_input(week_songs)}
+    assert error_of(admin.post("/api/presentations/generate", json=body))["fieldErrors"] == {
+        "presentationType": "errors.invalidInput"
+    }
 
 
-def test_generating_one_deck_then_the_other_for_the_same_input(app, admin, week_songs):
-    first = generate(admin, week_songs, ["THU_NAM"]).json()
-    assert [g["presentationType"] for g in first["generations"]] == ["THU_NAM"]
-    assert admin.get(f"/api/presentations/{first['id']}/download").status_code == 404
-
-    second = generate(admin, week_songs, ["CN"], presentation_id=first["id"]).json()
+def test_generating_the_other_deck_for_the_same_input(app, admin, week_songs):
+    first = generate(admin, week_songs, "THU_NAM").json()
+    second = generate(admin, week_songs, "CN", presentation_id=first["id"]).json()
     assert second["id"] == first["id"]
-    assert second["revision"] == 1  # same input: the THỨ NĂM file still matches it
+    assert second["revision"] == 1  # same input: the Thứ 5 file still matches it
     assert [g["presentationType"] for g in second["generations"]] == ["CN", "THU_NAM"]
     assert all(g["current"] for g in second["generations"])
-    assert admin.get(f"/api/presentations/{first['id']}/download").status_code == 200
 
 
 def test_changing_the_input_makes_earlier_files_outdated(app, admin, week_songs):
-    first = generate(admin, week_songs, ["THU_NAM", "CN"]).json()
-    changed = generate(
-        admin, week_songs, ["THU_NAM"], presentation_id=first["id"], alleluiaText="Alleluia! Mới."
-    ).json()
+    first = generate(admin, week_songs, "THU_NAM").json()
+    generate(admin, week_songs, "CN", presentation_id=first["id"])
+    changed = generate(admin, week_songs, "THU_NAM", presentation_id=first["id"], alleluiaText="Alleluia! Mới.").json()
     assert changed["revision"] == 2
     assert changed["alleluiaText"] == "Alleluia! Mới."
     newest, *older = changed["generations"]
     assert newest["current"] is True
     assert [g["current"] for g in older] == [False, False]
-    # CN has not been generated for the new input yet.
-    assert admin.get(f"/api/presentations/{first['id']}/download").status_code == 404
     # Old files can still be downloaded from the history.
     assert admin.get(f"/api/presentations/{first['id']}/files/{older[0]['id']}").status_code == 200
 
 
-def test_one_deck_failing_keeps_the_other_and_can_be_retried(app, admin, week_songs, monkeypatch):
+def test_a_failed_deck_is_recorded_and_can_be_made_again(app, admin, week_songs, monkeypatch):
     real_render = service.render_presentation
 
-    def failing_cn(content, template, asset):
-        if template.id == "CN":
-            raise RuntimeError("template broken")
-        return real_render(content, template, asset)
+    def broken(*args, **kwargs):
+        raise RuntimeError("template broken")
 
-    monkeypatch.setattr(service, "render_presentation", failing_cn)
-    week = generate(admin, week_songs, ["THU_NAM", "CN"]).json()
-    cn, thu_nam = week["generations"]
-    assert thu_nam["status"] == "succeeded"
-    assert cn["status"] == "failed"
-    assert cn["errorMessage"] == "errors.generationFailed"
-    assert cn["sizeBytes"] is None
-    assert admin.get(f"/api/presentations/{week['id']}/files/{thu_nam['id']}").status_code == 200
-    assert admin.get(f"/api/presentations/{week['id']}/files/{cn['id']}").status_code == 404
+    monkeypatch.setattr(service, "render_presentation", broken)
+    week = generate(admin, week_songs, "CN", fileName="CN Giáng Sinh").json()
+    (failed,) = week["generations"]
+    assert failed["status"] == "failed"
+    assert failed["errorMessage"] == "errors.generationFailed"
+    assert failed["sizeBytes"] is None
+    assert failed["fileName"] == "CN Giáng Sinh.pptx"
+    assert admin.get(f"/api/presentations/{week['id']}/files/{failed['id']}").status_code == 404
 
     monkeypatch.setattr(service, "render_presentation", real_render)
-    retried = generate(admin, week_songs, ["CN"], presentation_id=week["id"]).json()
-    assert retried["generations"][0]["presentationType"] == "CN"
+    retried = generate(admin, week_songs, "CN", presentation_id=week["id"], fileName="CN Giáng Sinh").json()
     assert retried["generations"][0]["status"] == "succeeded"
-    assert admin.get(f"/api/presentations/{week['id']}/download").status_code == 200
+    assert admin.get(f"/api/presentations/{week['id']}/files/{retried['generations'][0]['id']}").status_code == 200
 
 
-def test_a_storage_failure_is_reported_per_deck(app, admin, week_songs, monkeypatch):
+def test_a_storage_failure_is_reported(app, admin, week_songs, monkeypatch):
     storage = app.state.storage
     real_save = storage.save
 
@@ -227,20 +332,20 @@ def test_a_storage_failure_is_reported_per_deck(app, admin, week_songs, monkeypa
         raise OSError("disk full")
 
     monkeypatch.setattr(storage, "save", failing_save)
-    week = generate(admin, week_songs, ["THU_NAM"]).json()
+    week = generate(admin, week_songs, "THU_NAM").json()
     assert week["generations"][0]["status"] == "failed"
     assert week["generations"][0]["errorMessage"] == "errors.fileSaveFailed"
     monkeypatch.setattr(storage, "save", real_save)
 
 
 def test_history_lists_each_click_once(app, admin, week_songs):
-    first = generate(admin, week_songs, ["THU_NAM", "CN"]).json()
-    generate(admin, week_songs, ["CN"], presentation_id=first["id"])
+    first = generate(admin, week_songs, "THU_NAM").json()
+    generate(admin, week_songs, "CN", presentation_id=first["id"], fileName="Chúa Nhật")
     history = admin.get("/api/presentations/history").json()
     assert history["total"] == 2
     newest, oldest = history["items"]
-    assert [g["presentationType"] for g in newest["generations"]] == ["CN"]
-    assert [g["presentationType"] for g in oldest["generations"]] == ["THU_NAM", "CN"]
+    assert [(g["presentationType"], g["fileName"]) for g in newest["generations"]] == [("CN", "Chúa Nhật.pptx")]
+    assert [g["presentationType"] for g in oldest["generations"]] == ["THU_NAM"]
     assert oldest["presentationId"] == first["id"]
     assert oldest["createdByName"] == "Anna Admin"
     assert [song["id"] for song in oldest["inputs"]["songs"]["nhapLe"]] == [week_songs["nhapLe"]]
@@ -251,7 +356,7 @@ def test_history_lists_each_click_once(app, admin, week_songs):
 
 
 def test_a_deleted_song_leaves_its_slot_empty_but_history_keeps_its_title(app, admin, week_songs):
-    week = generate(admin, week_songs, ["THU_NAM"]).json()
+    week = generate(admin, week_songs, "THU_NAM").json()
     title = week["ketLe"]["title"]
     assert admin.delete(f"/api/songs/{week_songs['ketLe']}").status_code == 204
     reloaded = admin.get(f"/api/presentations/{week['id']}").json()
@@ -262,14 +367,13 @@ def test_a_deleted_song_leaves_its_slot_empty_but_history_keeps_its_title(app, a
 
 def test_hiep_le_can_have_several_songs_sung_in_order(app, admin, week_songs, communion_songs):
     communion = [week_songs["hiepLe"], *communion_songs]
-    week = generate(admin, week_songs, ["THU_NAM", "CN"], hiepLe=communion).json()
+    week = generate(admin, week_songs, "THU_NAM", hiepLe=communion).json()
     assert [song["id"] for song in week["hiepLe"]] == communion
     assert more_song_rows(app) == [(week["id"], "hiep_le", 1, communion[1]), (week["id"], "hiep_le", 2, communion[2])]
 
-    cn, thu_nam = week["generations"]
+    (thu_nam,) = week["generations"]
     # Two more songs of 4 slides each, each after a separator.
     assert thu_nam["slideCount"] == 1 + 4 * 4 + 1 + 1 + 4 + 2 * (4 + 1)
-    assert cn["slideCount"] == thu_nam["slideCount"] + 1
     texts = slide_texts(deck(admin, week["id"], thu_nam))
     headings = [text.split(" | ")[0] for text in texts if text.startswith("HIỆP LỄ: ")]
     titles = [song["title"].upper() for song in week["hiepLe"]]
@@ -286,21 +390,21 @@ def test_hiep_le_can_have_several_songs_sung_in_order(app, admin, week_songs, co
 
 def test_only_a_change_of_the_hiep_le_songs_is_a_new_revision(app, admin, week_songs, communion_songs):
     first, second = week_songs["hiepLe"], communion_songs[0]
-    week = generate(admin, week_songs, ["THU_NAM"], hiepLe=[first, second]).json()
-    same = generate(admin, week_songs, ["CN"], presentation_id=week["id"], hiepLe=[first, second]).json()
+    week = generate(admin, week_songs, "THU_NAM", hiepLe=[first, second]).json()
+    same = generate(admin, week_songs, "CN", presentation_id=week["id"], hiepLe=[first, second]).json()
     assert same["revision"] == 1
 
-    swapped = generate(admin, week_songs, ["THU_NAM"], presentation_id=week["id"], hiepLe=[second, first]).json()
+    swapped = generate(admin, week_songs, "THU_NAM", presentation_id=week["id"], hiepLe=[second, first]).json()
     assert swapped["revision"] == 2
     assert [song["id"] for song in swapped["hiepLe"]] == [second, first]
     assert [g["current"] for g in swapped["generations"]] == [True, False, False]
 
     third = communion_songs[1]
-    replaced = generate(admin, week_songs, ["THU_NAM"], presentation_id=week["id"], hiepLe=[second, third]).json()
+    replaced = generate(admin, week_songs, "THU_NAM", presentation_id=week["id"], hiepLe=[second, third]).json()
     assert replaced["revision"] == 3
     assert more_song_rows(app) == [(week["id"], "hiep_le", 1, third)]
 
-    one = generate(admin, week_songs, ["THU_NAM"], presentation_id=week["id"], hiepLe=[second]).json()
+    one = generate(admin, week_songs, "THU_NAM", presentation_id=week["id"], hiepLe=[second]).json()
     assert one["revision"] == 4
     assert [song["id"] for song in one["hiepLe"]] == [second]
     assert more_song_rows(app) == []
@@ -311,16 +415,16 @@ def test_each_hiep_le_song_is_checked_on_its_own(app, admin, week_songs, communi
         without_lyrics = session.scalar(
             select(Song.id).where(Song.id.not_in([*week_songs.values(), *communion_songs])).limit(1)
         )
-    response = generate(admin, week_songs, ["THU_NAM"], hiepLe=[communion_songs[0], None, without_lyrics])
+    response = generate(admin, week_songs, "THU_NAM", hiepLe=[communion_songs[0], None, without_lyrics])
     assert response.status_code == 422
     assert error_of(response)["fieldErrors"] == {
         "hiepLe.1": "errors.songRequired",
         "hiepLe.2": "errors.songHasNoLyrics",
     }
-    assert error_of(generate(admin, week_songs, ["THU_NAM"], hiepLe=[]))["fieldErrors"] == {
+    assert error_of(generate(admin, week_songs, "THU_NAM", hiepLe=[]))["fieldErrors"] == {
         "hiepLe": "errors.songRequired"
     }
-    assert error_of(generate(admin, week_songs, ["THU_NAM"], hiepLe=[None, communion_songs[0]]))["fieldErrors"] == {
+    assert error_of(generate(admin, week_songs, "THU_NAM", hiepLe=[None, communion_songs[0]]))["fieldErrors"] == {
         "hiepLe": "errors.songRequired"
     }
     with app.state.db.session() as session:
@@ -329,19 +433,19 @@ def test_each_hiep_le_song_is_checked_on_its_own(app, admin, week_songs, communi
 
 def test_hiep_le_songs_are_limited_and_one_id_is_still_accepted(app, admin, week_songs, communion_songs):
     too_many = [week_songs["hiepLe"], *communion_songs] * 2
-    response = generate(admin, week_songs, ["THU_NAM"], hiepLe=too_many)
+    response = generate(admin, week_songs, "THU_NAM", hiepLe=too_many)
     assert response.status_code == 422
     assert error_of(response)["fieldErrors"] == {"hiepLe": "errors.invalidInput"}
-    assert generate(admin, week_songs, ["THU_NAM"], hiepLe=["x"]).status_code == 422
+    assert generate(admin, week_songs, "THU_NAM", hiepLe=["x"]).status_code == 422
 
     # The form as it was before several songs: one id.
-    week = generate(admin, week_songs, ["THU_NAM"], hiepLe=communion_songs[0]).json()
+    week = generate(admin, week_songs, "THU_NAM", hiepLe=communion_songs[0]).json()
     assert [song["id"] for song in week["hiepLe"]] == [communion_songs[0]]
 
 
 def test_a_deleted_hiep_le_song_leaves_the_list(app, admin, week_songs, communion_songs):
     communion = [week_songs["hiepLe"], *communion_songs]
-    week = generate(admin, week_songs, ["THU_NAM"], hiepLe=communion).json()
+    week = generate(admin, week_songs, "THU_NAM", hiepLe=communion).json()
     assert admin.delete(f"/api/songs/{communion[1]}").status_code == 204
     reloaded = admin.get(f"/api/presentations/{week['id']}").json()
     assert [song["id"] for song in reloaded["hiepLe"]] == [communion[0], communion[2]]
@@ -353,8 +457,9 @@ def test_a_deleted_hiep_le_song_leaves_the_list(app, admin, week_songs, communio
 
 
 def test_deleting_a_week_removes_its_files(app, admin, week_songs, communion_songs):
-    week = generate(admin, week_songs, ["THU_NAM", "CN"], hiepLe=[week_songs["hiepLe"], *communion_songs]).json()
+    week = generate(admin, week_songs, "THU_NAM", hiepLe=[week_songs["hiepLe"], *communion_songs]).json()
     assert len(more_song_rows(app)) == 2
+    generate(admin, week_songs, "CN", presentation_id=week["id"], hiepLe=[week_songs["hiepLe"], *communion_songs])
     files = list((app.state.settings.uploads_dir / "presentations").glob("*.pptx"))
     assert len(files) == 2
     assert admin.delete(f"/api/presentations/{week['id']}").status_code == 204
@@ -365,41 +470,42 @@ def test_deleting_a_week_removes_its_files(app, admin, week_songs, communion_son
     with app.state.db.session() as session:
         assert list(session.scalars(select(AuditLog.action).where(AuditLog.entity_type == "presentation"))) == [
             "presentation.generated",
+            "presentation.generated",
             "presentation.deleted",
         ]
 
 
 def test_only_admins_can_use_presentations(app, admin, member, anonymous, week_songs):
-    week = generate(admin, week_songs, ["THU_NAM"]).json()
+    image = upload_picture(admin, png(320, 180)).json()
+    week = generate(admin, week_songs, "THU_NAM", coverImageId=image["id"]).json()
     file_id = week["generations"][0]["id"]
     for client, status in ((member, 403), (anonymous, 401)):
         attempts = [
-            generate(client, week_songs, ["THU_NAM"]),
+            generate(client, week_songs, "THU_NAM"),
+            upload_picture(client, png(320, 180)),
+            client.get(f"/api/presentation-images/{image['id']}"),
             client.get("/api/presentations/history"),
             client.get(f"/api/presentations/{week['id']}"),
             client.get(f"/api/presentations/{week['id']}/files/{file_id}"),
-            client.get(f"/api/presentations/{week['id']}/download"),
             client.delete(f"/api/presentations/{week['id']}"),
         ]
         assert [response.status_code for response in attempts] == [status] * len(attempts)
 
 
 def test_unknown_weeks_and_files_are_not_found(admin, week_songs):
-    week = generate(admin, week_songs, ["THU_NAM"]).json()
+    week = generate(admin, week_songs, "THU_NAM").json()
     assert admin.get("/api/presentations/999999").status_code == 404
     assert admin.get(f"/api/presentations/{week['id']}/files/999999").status_code == 404
-    assert generate(admin, week_songs, ["CN"], presentation_id=999999).status_code == 404
+    assert generate(admin, week_songs, "CN", presentation_id=999999).status_code == 404
 
 
 def test_a_replacement_logo_in_the_data_folder_is_used(app, admin, week_songs, tmp_path):
-    from PIL import Image
-
     folder = app.state.settings.data_dir / "presentation"
     folder.mkdir(exist_ok=True)
     logo = folder / "separator.png"
     Image.new("RGB", (160, 90), "red").save(logo)
     try:
-        week = generate(admin, week_songs, ["THU_NAM"]).json()
+        week = generate(admin, week_songs, "THU_NAM").json()
         prs = deck(admin, week["id"], week["generations"][0])
         pictures = [shape for slide in prs.slides for shape in slide.shapes if shape.shape_type == 13]
         assert pictures

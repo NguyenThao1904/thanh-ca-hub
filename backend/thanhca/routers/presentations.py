@@ -3,16 +3,16 @@
 from __future__ import annotations
 
 from typing import Annotated
-from urllib.parse import quote
 
 from fastapi import APIRouter, File, Form, Query, Response, UploadFile
 from sqlalchemy import select
 
 from ..deps import AdminUser, DbSession, SettingsDep, StorageDep
 from ..errors import AppError, not_found
-from ..files import MAX_IMPORT_BYTES, PPTX_MIME_TYPE, clean_file_name, format_megabytes
+from ..files import MAX_IMAGE_BYTES, MAX_IMPORT_BYTES, PPTX_MIME_TYPE, clean_file_name, format_megabytes
 from ..models import Song
 from ..presentation import legacy
+from ..presentation.templates import TEMPLATES
 from ..schemas import (
     GenerateInput,
     GenerationHistory,
@@ -20,29 +20,23 @@ from ..schemas import (
     ImportSourceSlide,
     LyricsFit,
     LyricsFitInput,
+    PresentationImageOut,
     PresentationImport,
     PresentationWarning,
     SongLyrics,
     WeeklyPresentationOut,
 )
 from ..services import lyrics, presentations
-from ..text import fold
 
 router = APIRouter(prefix="/api", tags=["presentations"])
-
-
-def attachment_header(file_name: str) -> str:
-    """Content-Disposition for a download with a Vietnamese file name (and a plain fallback)."""
-    fallback = "".join(char for char in fold(file_name).upper() if char.isascii() and char not in '"\\') or "file"
-    return f"attachment; filename=\"{fallback}\"; filename*=UTF-8''{quote(file_name)}"
 
 
 @router.post("/presentations/generate", response_model=WeeklyPresentationOut)
 def generate(
     body: GenerateInput, admin: AdminUser, db: DbSession, storage: StorageDep, settings: SettingsDep
 ) -> WeeklyPresentationOut:
-    """Saves the week's input, then builds the requested decks. A deck that fails is reported in
-    its generation entry (status "failed") without losing the other one."""
+    """Saves the week's input, then builds the deck asked for (Thứ 5 or CN) with its file name and
+    first-slide picture. A deck that fails is reported in its generation entry (status "failed")."""
     presentation = presentations.generate(db, storage, settings, admin, body)
     return presentations.presentation_out(db, presentation)
 
@@ -81,18 +75,27 @@ def download_file(
     return response
 
 
-@router.get("/presentations/{presentation_id}/download")
-def download_both(presentation_id: int, _admin: AdminUser, db: DbSession, storage: StorageDep) -> Response:
-    """Both decks of the current input as one ZIP."""
-    data = presentations.zip_both(db, storage, presentation_id)
-    return Response(
-        data,
-        media_type="application/zip",
-        headers={
-            "Content-Disposition": attachment_header(presentations.ZIP_FILE_NAME),
-            "Cache-Control": "private, no-store",
-        },
-    )
+@router.post("/presentation-images", response_model=PresentationImageOut, status_code=201)
+def upload_cover_image(
+    admin: AdminUser, db: DbSession, storage: StorageDep, file: Annotated[UploadFile, File()]
+) -> PresentationImageOut:
+    """A picture for the first slide of a deck (its background), cropped to 16:9 and stored. It is
+    kept when a deck is generated with it, otherwise removed after a day."""
+    name = clean_file_name(file.filename, "picture.jpg")
+    data = file.file.read(MAX_IMAGE_BYTES + 1)
+    # Both templates have the same background: it fills the transparent parts of a picture.
+    background = TEMPLATES["THU_NAM"].background
+    image = presentations.upload_cover_image(db, storage, admin, name, data, background)
+    return PresentationImageOut.model_validate(image)
+
+
+@router.get("/presentation-images/{image_id}")
+def get_cover_image(image_id: int, _admin: AdminUser, db: DbSession, storage: StorageDep) -> Response:
+    image = presentations.cover_image(db, image_id)
+    response = storage.response(image.storage_key, content_type="image/jpeg", file_name=image.file_name, download=False)
+    if response.status_code == 404:
+        raise not_found()
+    return response
 
 
 @router.post("/presentation-fit", response_model=LyricsFit)

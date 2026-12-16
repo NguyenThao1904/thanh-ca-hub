@@ -89,11 +89,12 @@ class Box:
 
 @dataclass(frozen=True)
 class Cover:
-    """The first slide. Its text changes every week and is edited by hand in PowerPoint."""
+    """The first slide: lines of text edited by hand in PowerPoint every week (none for an empty
+    slide), over the picture uploaded for it, if any."""
 
     lines: tuple[str, ...]
     style: TextStyle
-    # Speaker note on the cover slide (not projected), reminding to edit the title.
+    # Speaker note on the cover slide (not projected), reminding to edit the title ("" for none).
     note: str
 
 

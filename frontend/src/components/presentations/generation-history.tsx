@@ -14,7 +14,7 @@ import { cn } from "@/lib/utils";
 
 const PAGE_SIZE = 20;
 
-/** Every click on a "Tạo" button, newest first, with its files (old files stay downloadable). */
+/** Every click on "Tạo PowerPoint", newest first, with its file (old files stay downloadable). */
 export function GenerationHistory({
   currentId,
   page,

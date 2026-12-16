@@ -122,14 +122,17 @@ def import_catalog(settings: Settings, args: argparse.Namespace) -> int:
 
 
 def cleanup(settings: Settings, _args: argparse.Namespace) -> int:
+    from .services.presentations import purge_stale_cover_images
     from .services.songs import purge_stale_uploads
     from .services.users import purge_expired_sessions
 
     database = _database(settings)
+    storage = create_storage(settings)
     with database.session() as session:
         sessions = purge_expired_sessions(session)
-        uploads = purge_stale_uploads(session, create_storage(settings))
-    print(f"Removed {sessions} expired sessions and {uploads} unused uploads.")
+        uploads = purge_stale_uploads(session, storage)
+        pictures = purge_stale_cover_images(session, storage)
+    print(f"Removed {sessions} expired sessions, {uploads} unused uploads and {pictures} unused slide pictures.")
     return 0
 
 

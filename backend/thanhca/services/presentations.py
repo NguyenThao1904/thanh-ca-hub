@@ -1,8 +1,9 @@
-"""Weekly PowerPoint decks: the week's input, generation, history and downloads.
+"""Weekly PowerPoint decks: the week's input, generation, history, downloads and the pictures
+of the first slide.
 
-Generating loads the week's songs once, builds one WeeklyContent and renders it with each
-requested template. Every template is rendered and stored on its own: if one fails, the other
-is kept, and only the failed one needs to be generated again.
+Each click builds one deck, Thứ 5 or CN (the two differ only in their first slide), from the
+week's input as saved, with the file name and first-slide picture chosen for it. A deck that
+fails is recorded as failed and can be generated again with the same choices.
 """
 
 from __future__ import annotations
@@ -10,8 +11,8 @@ from __future__ import annotations
 import io
 import logging
 import secrets
-import zipfile
 from collections.abc import Iterable
+from datetime import datetime
 from functools import partial
 from pathlib import Path
 from typing import Any
@@ -22,12 +23,12 @@ from sqlalchemy.orm import Session, selectinload, undefer
 from .. import audit
 from ..config import Settings
 from ..errors import AppError, not_found
-from ..files import PPTX_MIME_TYPE, new_presentation_key
+from ..files import MAX_IMAGE_BYTES, PPTX_MIME_TYPE, format_megabytes, new_cover_image_key, new_presentation_key
 from ..location import format_location
 from ..models import (
-    PRESENTATION_TYPES,
     Category,
     PresentationGeneration,
+    PresentationImage,
     Song,
     User,
     WeeklyPresentation,
@@ -35,6 +36,7 @@ from ..models import (
     utcnow,
 )
 from ..presentation.content import SongContent, WeeklyContent, resolve_slides
+from ..presentation.images import CoverImageError, prepare_cover_image
 from ..presentation.render import bundled_asset, render_presentation
 from ..presentation.templates import get_template
 from ..presentation.templates.base import SONG_SECTIONS
@@ -49,12 +51,12 @@ from ..schemas import (
     WeeklyPresentationOut,
 )
 from ..storage import Storage
+from .songs import PENDING_UPLOAD_LIFETIME
 
 logger = logging.getLogger(__name__)
 
 # Field names of the song slots in the API (and in error messages).
 SONG_FIELDS = {"nhap_le": "nhapLe", "dang_le": "dangLe", "hiep_le": "hiepLe", "ket_le": "ketLe"}
-ZIP_FILE_NAME = "THỨ NĂM + CN.zip"
 
 
 def asset_path(settings: Settings, name: str) -> Path:
@@ -130,6 +132,7 @@ def generation_out(generation: PresentationGeneration, current_revision: int) ->
         created_at=generation.created_at,
         created_by_name=generation.creator.display_name if generation.creator else None,
         current=generation.revision == current_revision,
+        cover_image_id=generation.cover_image_id,
     )
 
 
@@ -232,9 +235,10 @@ def song_field(section: str, position: int) -> str:
     return field if position == 0 else f"{field}.{position}"
 
 
-def weekly_content(values: WeeklyInput, songs: SectionSongs) -> WeeklyContent:
-    """The content of both decks, or AppError(422) naming every field still to complete."""
-    errors: dict[str, str] = {}
+def weekly_content(values: WeeklyInput, songs: SectionSongs, errors: dict[str, str] | None = None) -> WeeklyContent:
+    """The content of the decks, or AppError(422) naming every field still to complete (with
+    `errors` already found in the rest of the request)."""
+    errors = dict(errors or {})
     contents: dict[str, tuple[SongContent, ...]] = {}
     for section in SONG_SECTIONS:
         chosen = songs[section] or [None]
@@ -336,52 +340,62 @@ def _titles(songs: SectionSongs) -> str:
     return " · ".join(song.title for section in SONG_SECTIONS for song in songs.get(section, []) if song is not None)
 
 
-def generate(db: Session, storage: Storage, settings: Settings, actor: User, body: GenerateInput) -> WeeklyPresentation:
-    """Saves the week's input and generates the requested decks (THỨ NĂM first, then CN)."""
-    songs = _songs(db, body)
-    content = weekly_content(body, songs)
-    presentation = _save_input(db, actor, body.presentation_id, content)
-    snapshot = _snapshot(body, songs)
-    batch = secrets.token_hex(16)
-    find_asset = partial(asset_path, settings)
-    stored: list[str] = []
-    files: list[PresentationGeneration] = []
+def _deck_name(body: GenerateInput, template_file_name: str) -> str:
+    return f"{body.file_name or Path(template_file_name).stem}.pptx"
 
-    for presentation_type in [kind for kind in PRESENTATION_TYPES if kind in body.types]:
-        template = get_template(presentation_type)  # type: ignore[arg-type]
-        generation = PresentationGeneration(
-            presentation_id=presentation.id,
-            batch=batch,
-            presentation_type=presentation_type,
-            template_version=template.version,
-            revision=presentation.revision,
-            status="failed",
-            file_name=template.file_name,
-            warnings=[],
-            inputs=snapshot,
-            created_by=actor.id,
+
+def generate(db: Session, storage: Storage, settings: Settings, actor: User, body: GenerateInput) -> WeeklyPresentation:
+    """Saves the week's input and builds the deck asked for (Thứ 5 or CN)."""
+    errors: dict[str, str] = {}
+    cover = db.get(PresentationImage, body.cover_image_id) if body.cover_image_id is not None else None
+    if body.cover_image_id is not None and cover is None:
+        errors["coverImageId"] = "errors.coverImageGone"
+    songs = _songs(db, body)
+    content = weekly_content(body, songs, errors)
+    presentation = _save_input(db, actor, body.presentation_id, content)
+    template = get_template(body.presentation_type)
+    file_name = _deck_name(body, template.file_name)
+    generation = PresentationGeneration(
+        presentation_id=presentation.id,
+        batch=secrets.token_hex(16),
+        presentation_type=template.id,
+        template_version=template.version,
+        revision=presentation.revision,
+        status="failed",
+        file_name=file_name,
+        warnings=[],
+        inputs=_snapshot(body, songs),
+        cover_image_id=cover.id if cover else None,
+        created_by=actor.id,
+    )
+    stored: str | None = None
+    try:
+        cover_data = storage.read(cover.storage_key) if cover else None
+        rendered = render_presentation(
+            content,
+            template,
+            partial(asset_path, settings),
+            cover_image=cover_data,
+            title=Path(file_name).stem,
         )
+    except Exception:
+        logger.exception("Generating %s for weekly presentation %s failed", template.id, presentation.id)
+        generation.error_message = "errors.generationFailed"
+    else:
+        key = new_presentation_key()
         try:
-            rendered = render_presentation(content, template, find_asset)
+            storage.save(key, io.BytesIO(rendered.data), PPTX_MIME_TYPE)
         except Exception:
-            logger.exception("Generating %s for weekly presentation %s failed", presentation_type, presentation.id)
-            generation.error_message = "errors.generationFailed"
+            logger.exception("Storing %s for weekly presentation %s failed", template.id, presentation.id)
+            generation.error_message = "errors.fileSaveFailed"
         else:
-            key = new_presentation_key()
-            try:
-                storage.save(key, io.BytesIO(rendered.data), PPTX_MIME_TYPE)
-            except Exception:
-                logger.exception("Storing %s for weekly presentation %s failed", presentation_type, presentation.id)
-                generation.error_message = "errors.fileSaveFailed"
-            else:
-                stored.append(key)
-                generation.status = "succeeded"
-                generation.storage_key = key
-                generation.size_bytes = len(rendered.data)
-                generation.slide_count = rendered.slide_count
-                generation.warnings = rendered.warnings
-        db.add(generation)
-        files.append(generation)
+            stored = key
+            generation.status = "succeeded"
+            generation.storage_key = key
+            generation.size_bytes = len(rendered.data)
+            generation.slide_count = rendered.slide_count
+            generation.warnings = rendered.warnings
+    db.add(generation)
 
     audit.record(
         db,
@@ -390,15 +404,89 @@ def generate(db: Session, storage: Storage, settings: Settings, actor: User, bod
         "presentation",
         presentation.id,
         summary=_titles(songs),
-        details={"files": [{"type": file.presentation_type, "status": file.status} for file in files]},
+        details={"files": [{"type": template.id, "status": generation.status, "fileName": file_name}]},
     )
     try:
         db.commit()
     except Exception:
         db.rollback()
-        storage.delete(stored)
+        if stored:
+            storage.delete([stored])
         raise
     return load_presentation(db, presentation.id)
+
+
+# --- Pictures of the first slide --------------------------------------------------------
+
+
+def upload_cover_image(
+    db: Session, storage: Storage, actor: User, file_name: str, data: bytes, background: str
+) -> PresentationImage:
+    """Prepares and stores a picture for the first slide. It is used when a deck is generated with it."""
+    purge_stale_cover_images(db, storage)
+    if len(data) > MAX_IMAGE_BYTES:
+        raise AppError(
+            413, "errors.fileTooLarge", params={"name": file_name, "size": format_megabytes(MAX_IMAGE_BYTES)}
+        )
+    try:
+        prepared = prepare_cover_image(data, background)
+    except CoverImageError:
+        raise AppError(415, "errors.imageType", params={"name": file_name}) from None
+    key = new_cover_image_key()
+    try:
+        storage.save(key, io.BytesIO(prepared.data), "image/jpeg")
+    except Exception as error:
+        logger.exception("Storing a cover picture failed")
+        raise AppError(502, "errors.uploadImage", params={"name": file_name}) from error
+    image = PresentationImage(
+        storage_key=key,
+        file_name=file_name,
+        width=prepared.width,
+        height=prepared.height,
+        size_bytes=len(prepared.data),
+        created_by=actor.id,
+    )
+    db.add(image)
+    try:
+        db.commit()
+    except Exception:
+        db.rollback()
+        storage.delete([key])
+        raise
+    return image
+
+
+def cover_image(db: Session, image_id: int) -> PresentationImage:
+    image = db.get(PresentationImage, image_id)
+    if image is None:
+        raise not_found()
+    return image
+
+
+def _unused_images(
+    db: Session, image_ids: Iterable[int] | None = None, older_than: datetime | None = None
+) -> list[PresentationImage]:
+    """Pictures no generated file refers to (among `image_ids`, or uploaded before `older_than`)."""
+    used = select(PresentationGeneration.cover_image_id).where(PresentationGeneration.cover_image_id.is_not(None))
+    statement = select(PresentationImage).where(PresentationImage.id.not_in(used))
+    if image_ids is not None:
+        statement = statement.where(PresentationImage.id.in_(list(image_ids)))
+    if older_than is not None:
+        statement = statement.where(PresentationImage.created_at < older_than)
+    return list(db.scalars(statement))
+
+
+def purge_stale_cover_images(db: Session, storage: Storage) -> int:
+    """Pictures uploaded a day ago or more and never used for a deck (the form was left)."""
+    stale = _unused_images(db, older_than=utcnow() - PENDING_UPLOAD_LIFETIME)
+    if not stale:
+        return 0
+    keys = [image.storage_key for image in stale]
+    for image in stale:
+        db.delete(image)
+    db.commit()
+    storage.delete(keys)
+    return len(keys)
 
 
 # --- Downloads and deleting -------------------------------------------------------------
@@ -416,33 +504,6 @@ def generated_file(db: Session, presentation_id: int, generation_id: int) -> Pre
     return generation
 
 
-def current_files(presentation: WeeklyPresentation) -> dict[str, PresentationGeneration]:
-    """The newest generated file of each deck that matches the week's input as it is now."""
-    files: dict[str, PresentationGeneration] = {}
-    for generation in presentation.generations:  # newest first
-        if (
-            generation.status == "succeeded"
-            and generation.revision == presentation.revision
-            and generation.presentation_type not in files
-        ):
-            files[generation.presentation_type] = generation
-    return files
-
-
-def zip_both(db: Session, storage: Storage, presentation_id: int) -> bytes:
-    """THỨ NĂM.pptx and CN.pptx of the current input in one ZIP ("Tải cả 2")."""
-    files = current_files(load_presentation(db, presentation_id))
-    if set(files) != set(PRESENTATION_TYPES):
-        raise not_found()
-    buffer = io.BytesIO()
-    # .pptx files are already compressed.
-    with zipfile.ZipFile(buffer, "w", zipfile.ZIP_STORED) as archive:
-        for presentation_type in PRESENTATION_TYPES:
-            file = files[presentation_type]
-            archive.writestr(file.file_name, storage.read(file.storage_key or ""))
-    return buffer.getvalue()
-
-
 def delete_presentation(db: Session, storage: Storage, actor: User, presentation_id: int) -> None:
     presentation = load_presentation(db, presentation_id)
     keys = [generation.storage_key for generation in presentation.generations if generation.storage_key]
@@ -458,6 +519,13 @@ def delete_presentation(db: Session, storage: Storage, actor: User, presentation
         summary=_titles(songs),
         details={"files": len(keys)},
     )
+    images = {generation.cover_image_id for generation in presentation.generations if generation.cover_image_id}
     db.delete(presentation)
+    db.flush()
+    # Pictures used only by this week's files go with them.
+    unused = _unused_images(db, images) if images else []
+    keys += [image.storage_key for image in unused]
+    for image in unused:
+        db.delete(image)
     db.commit()
     storage.delete(keys)

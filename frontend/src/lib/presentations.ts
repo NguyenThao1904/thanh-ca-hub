@@ -1,7 +1,9 @@
-// The weekly "Tạo PowerPoint" form: its fields (always in the order of the Mass) and the files
-// generated from it. The server checks the input again and builds the decks.
+// The weekly "Tạo PowerPoint" form: its fields (always in the order of the Mass), the deck to make
+// (Thứ Năm or Chúa Nhật, its file name and first-slide picture) and the files generated from it.
+// The server checks the input again and builds the decks.
 
 import type {
+  GenerateInput,
   Generation,
   GenerationBatch,
   PresentationType,
@@ -16,6 +18,14 @@ import type {
 import type { MessageKey, Translate } from "@/lib/i18n/config";
 
 export const PRESENTATION_TYPES: PresentationType[] = ["THU_NAM", "CN"];
+
+/** The name each deck gets unless the admin types another (the templates' file_name on the server). */
+export const DEFAULT_FILE_NAMES: Record<PresentationType, string> = { THU_NAM: "THỨ 5", CN: "CN" };
+
+/** The text on the first slide of the Thursday deck (templates/thu_nam.py); the Sunday one has none. */
+export const COVER_LINES: Record<PresentationType, string[]> = { THU_NAM: ["THỨ NĂM TUẦN …", "MÙA …", "NĂM …"], CN: [] };
+
+export const MAX_FILE_NAME_LENGTH = 100;
 
 /** The rows of the form, in liturgical order: four songs, plus Đáp ca and Alleluia typed each week. */
 export const WEEKLY_ROWS = ["nhapLe", "dapCa", "alleluia", "dangLe", "hiepLe", "ketLe"] as const;
@@ -103,10 +113,59 @@ export function fieldElementId(field: string) {
 
 /** Every field of the form in the order shown (to focus the first one the server complains about). */
 export function fieldOrder(values: WeeklyValues): string[] {
-  return WEEKLY_ROWS.flatMap((row) => {
+  const rows = WEEKLY_ROWS.flatMap((row) => {
     if (isSongSection(row)) return values.songs[row].map((_, index) => songField(row, index));
     return row === "dapCa" ? ["dapCaTitle", "dapCaText"] : ["alleluiaText"];
   });
+  return [...rows, "presentationType", "fileName", "coverImageId"];
+}
+
+/** The deck one click makes: which day, the file name (without ".pptx") and the first slide's picture. */
+export type DeckSettings = { type: PresentationType; fileName: string; coverImageId: number | null };
+
+export function fileStem(name: string) {
+  return name.replace(/\.pptx$/i, "");
+}
+
+/** The settings a file was made with (to make it again). */
+export function settingsOf(file: Generation): DeckSettings {
+  return { type: file.presentationType, fileName: fileStem(file.fileName), coverImageId: file.coverImageId };
+}
+
+/** Like the week's last deck, so the next click makes the same kind of file; Thứ Năm for a new week. */
+export function deckSettingsFrom(presentation: WeeklyPresentation | null): DeckSettings {
+  const last = presentation?.generations[0];
+  return last ? settingsOf(last) : { type: "THU_NAM", fileName: DEFAULT_FILE_NAMES.THU_NAM, coverImageId: null };
+}
+
+/** The name the admin typed, or "" for a usual name (it follows the day chosen). */
+function typedName(settings: DeckSettings) {
+  const name = settings.fileName.trim();
+  return (Object.values(DEFAULT_FILE_NAMES) as string[]).includes(name) ? "" : name;
+}
+
+/** Another day chosen: the file name follows it, unless the admin typed a name of their own. */
+export function withType(settings: DeckSettings, type: PresentationType): DeckSettings {
+  return { ...settings, type, fileName: typedName(settings) ? settings.fileName : DEFAULT_FILE_NAMES[type] };
+}
+
+/** Settings the admin changed but has not used yet: a picture chosen, a name typed. */
+export function settingsChanged(settings: DeckSettings, saved: DeckSettings) {
+  return settings.coverImageId !== saved.coverImageId || typedName(settings) !== typedName(saved);
+}
+
+export function generateInput(values: WeeklyValues, settings: DeckSettings, presentationId: number | null): GenerateInput {
+  return {
+    ...weeklyInput(values),
+    presentationId,
+    presentationType: settings.type,
+    fileName: settings.fileName.trim(),
+    coverImageId: settings.coverImageId,
+  };
+}
+
+export function coverImageUrl(id: number) {
+  return `/api/presentation-images/${id}`;
 }
 
 /** The list with one item moved from one position to another. */
@@ -175,21 +234,11 @@ export function latestFiles(presentation: WeeklyPresentation): Generation[] {
   return PRESENTATION_TYPES.flatMap((type) => presentation.generations.find((item) => item.presentationType === type) ?? []);
 }
 
-/** Both decks exist for the input as it is now: "Tải cả 2" can download them together. */
-export function bothReady(presentation: WeeklyPresentation) {
-  const files = latestFiles(presentation);
-  return files.length === 2 && files.every((file) => file.status === "succeeded" && file.current);
-}
-
 export function fileUrl(file: Pick<Generation, "presentationId" | "id">) {
   return `/api/presentations/${file.presentationId}/files/${file.id}`;
 }
 
-export function zipUrl(presentationId: number) {
-  return `/api/presentations/${presentationId}/download`;
-}
-
-/** Which decks a click made: one of them, or both ("Tạo cả 2"). */
+/** Which deck a click made; files made before one deck per click may have both. */
 export function batchKind(batch: Pick<GenerationBatch, "generations">): PresentationType | "both" {
   const types = new Set(batch.generations.map((item) => item.presentationType));
   return types.size > 1 ? "both" : (batch.generations[0]?.presentationType ?? "THU_NAM");

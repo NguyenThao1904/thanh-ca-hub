@@ -23,10 +23,11 @@ import {
 } from "@/lib/lyrics";
 import {
   batchKind,
-  bothReady,
+  deckSettingsFrom,
   emptyValues,
   fieldElementId,
   fieldOrder,
+  generateInput,
   hasInput,
   latestFiles,
   moveItem,
@@ -36,8 +37,11 @@ import {
   songSlot,
   valuesFrom,
   WEEKLY_ROWS,
+  settingsChanged,
+  settingsOf,
   warningText,
   weeklyInput,
+  withType,
   type WeeklyValues,
 } from "@/lib/presentations";
 
@@ -215,14 +219,15 @@ function generation(overrides: Partial<Generation>): Generation {
     presentationId: 7,
     batch: "b1",
     presentationType: "THU_NAM",
-    templateVersion: "THU_NAM_v1",
+    templateVersion: "THU_NAM_v2",
     revision: 1,
     status: "succeeded",
-    fileName: "THỨ NĂM.pptx",
+    fileName: "THỨ 5.pptx",
     sizeBytes: 1000,
     slideCount: 20,
     warnings: [],
     errorMessage: null,
+    coverImageId: null,
     createdAt: "2026-12-10T10:00:00Z",
     createdByName: "Admin",
     current: true,
@@ -281,6 +286,9 @@ describe("weekly form", () => {
       "hiepLe.1",
       "hiepLe.2",
       "ketLe",
+      "presentationType",
+      "fileName",
+      "coverImageId",
     ]);
     expect(fieldElementId("hiepLe.2")).toBe("weekly-hiepLe-2");
     expect(fieldElementId("hiepLe")).toBe("weekly-hiepLe");
@@ -318,17 +326,42 @@ describe("weekly form", () => {
     expect(hasInput({ ...emptyValues(), dapCaTitle: "TV 22" })).toBe(true);
   });
 
-  it("shows the newest file of each deck and offers both only when both are up to date", () => {
+  it("shows the newest file of each deck, Thursday first", () => {
     const newest = [
       generation({ id: 3, batch: "b2", presentationType: "CN", fileName: "CN.pptx" }),
       generation({ id: 2, batch: "b1", presentationType: "THU_NAM" }),
       generation({ id: 1, batch: "b0", presentationType: "CN", fileName: "CN.pptx", status: "failed" }),
     ];
     expect(latestFiles(week(newest)).map((file) => file.id)).toEqual([2, 3]);
-    expect(bothReady(week(newest))).toBe(true);
-    expect(bothReady(week([newest[0], generation({ id: 2, current: false })]))).toBe(false);
-    expect(bothReady(week([newest[0]]))).toBe(false);
-    expect(bothReady(week([generation({ id: 4, presentationType: "CN", status: "failed" }), newest[1]]))).toBe(false);
+    expect(latestFiles(week([newest[0]])).map((file) => file.id)).toEqual([3]);
+  });
+
+  it("names the file after the day chosen until another name is typed", () => {
+    const start = deckSettingsFrom(null);
+    expect(start).toEqual({ type: "THU_NAM", fileName: "THỨ 5", coverImageId: null });
+    expect(withType(start, "CN")).toEqual({ type: "CN", fileName: "CN", coverImageId: null });
+    expect(withType({ ...start, fileName: "  " }, "CN").fileName).toBe("CN");
+    expect(withType({ ...start, fileName: "Lễ Giáng Sinh" }, "CN").fileName).toBe("Lễ Giáng Sinh");
+    // The picture stays when the day changes.
+    expect(withType({ ...start, coverImageId: 9 }, "CN").coverImageId).toBe(9);
+  });
+
+  it("starts like the week's last file and makes a failed file again with its own settings", () => {
+    const last = generation({ id: 3, presentationType: "CN", fileName: "CN Giáng Sinh.pptx", coverImageId: 9 });
+    const saved = week([last, generation({ id: 2 })]);
+    expect(deckSettingsFrom(saved)).toEqual({ type: "CN", fileName: "CN Giáng Sinh", coverImageId: 9 });
+    expect(settingsOf(generation({ fileName: "THỨ 5.PPTX" })).fileName).toBe("THỨ 5");
+
+    const settings = deckSettingsFrom(saved);
+    expect(settingsChanged(settings, settings)).toBe(false);
+    expect(settingsChanged(withType(deckSettingsFrom(null), "CN"), deckSettingsFrom(null))).toBe(false);
+    expect(settingsChanged({ ...settings, coverImageId: 10 }, settings)).toBe(true);
+    expect(settingsChanged({ ...settings, fileName: "CN Giáng Sinh  " }, settings)).toBe(false);
+    expect(settingsChanged({ ...deckSettingsFrom(null), fileName: "Tuần 3" }, deckSettingsFrom(null))).toBe(true);
+
+    const body = generateInput(valuesFrom(saved), { ...settings, fileName: "  CN 21-12 " }, saved.id);
+    expect(body).toMatchObject({ presentationId: 7, presentationType: "CN", fileName: "CN 21-12", coverImageId: 9, nhapLe: 1 });
+    expect(body).not.toHaveProperty("types");
   });
 
   it("reads the songs of a batch, also from files made before several Hiệp Lễ songs", () => {

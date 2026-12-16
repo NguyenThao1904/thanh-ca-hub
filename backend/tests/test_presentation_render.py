@@ -8,6 +8,7 @@ import re
 import zipfile
 
 import pytest
+from PIL import Image
 from pptx import Presentation
 from pptx.oxml.ns import qn
 from pptx.util import Emu
@@ -183,13 +184,63 @@ def test_several_hiep_le_songs_follow_each_other_with_the_logo_between(template)
     assert [is_separator(prs.slides[start - 1]) for start in starts] == [True, False, False]
 
 
-def test_thursday_and_sunday_differ_only_where_the_references_differ():
+def test_thursday_and_sunday_differ_only_in_the_first_slide():
     thu_nam, cn = get_template("THU_NAM"), get_template("CN")
-    assert thu_nam.structure.index("alleluia") == thu_nam.structure.index("dap_ca") + 1
-    assert cn.structure[cn.structure.index("dap_ca") + 1] == SEPARATOR
-    assert (thu_nam.file_name, cn.file_name) == ("THỨ NĂM.pptx", "CN.pptx")
-    assert (thu_nam.heading.size, cn.heading.size) == (40, 36)
-    assert thu_nam.background == cn.background == "002060"
+    assert (thu_nam.file_name, cn.file_name) == ("THỨ 5.pptx", "CN.pptx")
+    assert (thu_nam.version, cn.version) == ("THU_NAM_v2", "CN_v2")
+    assert cn.cover.lines == () and cn.cover.note == ""
+    assert thu_nam.cover.lines and thu_nam.cover.note
+    different = {"id", "version", "file_name", "title", "cover"}
+    for field in dataclasses.fields(thu_nam):
+        if field.name not in different:
+            assert getattr(thu_nam, field.name) == getattr(cn, field.name), field.name
+
+    thu_nam_deck = Presentation(io.BytesIO(render_presentation(week(), thu_nam).data))
+    cn_deck = Presentation(io.BytesIO(render_presentation(week(), cn).data))
+    assert texts(cn_deck)[1:] == texts(thu_nam_deck)[1:]
+    assert texts(thu_nam_deck)[0] == "THỨ NĂM TUẦN …\nMÙA …\nNĂM …"
+    assert len(cn_deck.slides[0].shapes) == 0
+    assert not cn_deck.slides[0].has_notes_slide
+
+
+def picture_fill(slide):
+    """The picture the slide's own background is filled with, as (picture, <a:blipFill>)."""
+    fill = slide._element.find(f"{qn('p:cSld')}/{qn('p:bg')}/{qn('p:bgPr')}/{qn('a:blipFill')}")
+    if fill is None:
+        return None, None
+    blip = fill.find(qn("a:blip"))
+    return slide.part.related_part(blip.get(qn("r:embed"))).blob, fill
+
+
+def jpeg(width: int, height: int, color: str) -> bytes:
+    buffer = io.BytesIO()
+    Image.new("RGB", (width, height), color).save(buffer, "JPEG")
+    return buffer.getvalue()
+
+
+@pytest.mark.parametrize("template", TEMPLATES.values(), ids=lambda t: t.id)
+def test_a_picture_fills_the_background_of_the_first_slide_only(template):
+    picture = jpeg(320, 180, "red")
+    data = render_presentation(week(), template, cover_image=picture).data
+    prs = Presentation(io.BytesIO(data))
+    blob, fill = picture_fill(prs.slides[0])
+    assert blob == picture
+    assert fill.find(f"{qn('a:stretch')}/{qn('a:fillRect')}") is not None
+    # <p:bg> comes before the shapes, as PowerPoint expects.
+    assert prs.slides[0]._element.cSld[0].tag == qn("p:bg")
+    assert all(picture_fill(slide)[0] is None for slide in list(prs.slides)[1:])
+    # The text on the first slide stays as it is without the picture.
+    plain = Presentation(io.BytesIO(render_presentation(week(), template).data))
+    assert texts(prs) == texts(plain)
+    with zipfile.ZipFile(io.BytesIO(data)) as archive:
+        content_types = archive.read("[Content_Types].xml").decode()
+    assert 'Extension="jpeg"' in content_types or 'Extension="jpg"' in content_types
+
+
+def test_the_file_title_can_be_given():
+    data = render_presentation(week(), get_template("CN"), title="CN 21-12 Giáng Sinh").data
+    assert Presentation(io.BytesIO(data)).core_properties.title == "CN 21-12 Giáng Sinh"
+    assert Presentation(io.BytesIO(render_presentation(week(), get_template("CN")).data)).core_properties.title == "CN"
 
 
 def test_song_slides_have_heading_labels_and_italic_choruses():
@@ -281,7 +332,7 @@ def test_the_file_has_no_personal_data_or_leftovers():
     assert not any("thumbnail" in name or "printerSettings" in name for name in names)
     assert len([name for name in names if name.startswith("ppt/slideLayouts/slideLayout")]) == 1
     assert "<dc:creator>Thánh Ca Hub</dc:creator>" in core
-    assert "<cp:keywords>THU_NAM_v1</cp:keywords>" in core
+    assert "<cp:keywords>THU_NAM_v2</cp:keywords>" in core
     assert "<PresentationFormat>Widescreen</PresentationFormat>" in app
 
     prs = Presentation(io.BytesIO(data))

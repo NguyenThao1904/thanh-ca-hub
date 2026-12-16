@@ -1,46 +1,19 @@
-"""Template "CN": the Sunday deck, CN.pptx.
+"""Template "CN": the Sunday deck, "CN.pptx" by default.
 
-Derived from the choir's own deck "CN 1B MV (15h).pptx" (see docs/PRESENTATIONS.md). Same look
-as the Thursday deck, with two differences found in the reference: section headings are
-36 pt, and the parish logo also separates Đáp ca from Alleluia. The Sunday cover is a picture
-chosen every week; the generated cover slide holds an editable title to replace it.
+The same as the Thursday deck (thu_nam.py) except the first slide, which is empty: the Sunday
+cover is a picture chosen every week, uploaded in the form as the slide's background.
 """
 
-from .base import COVER, SEPARATOR, Cover, PresentationTemplate, Separator, TextStyle
+from dataclasses import replace
 
-BLUE = "002060"
-WHITE = "FFFFFF"
-YELLOW = "FFFF00"
+from .base import Cover
+from .thu_nam import TEMPLATE as THU_NAM
 
-TEMPLATE = PresentationTemplate(
+TEMPLATE = replace(
+    THU_NAM,
     id="CN",
-    version="CN_v1",
+    version="CN_v2",
     file_name="CN.pptx",
     title="CN",
-    structure=(
-        COVER,
-        "nhap_le",
-        SEPARATOR,
-        "dap_ca",
-        SEPARATOR,
-        "alleluia",
-        SEPARATOR,
-        "dang_le",
-        SEPARATOR,
-        "hiep_le",
-        SEPARATOR,
-        "ket_le",
-    ),
-    background=BLUE,
-    heading=TextStyle(size=36, min_size=28, color=YELLOW, align="left"),
-    lyrics=TextStyle(size=80, min_size=72, color=WHITE, char_spacing=-3),
-    psalm=TextStyle(size=80, min_size=72, color=WHITE),
-    alleluia=TextStyle(size=80, min_size=72, color=WHITE, char_spacing=-3),
-    alleluia_highlight=YELLOW,
-    cover=Cover(
-        lines=("CHÚA NHẬT …", "MÙA …", "NĂM …"),
-        style=TextStyle(size=80, color=YELLOW, align="center"),
-        note="Thay trang bìa bằng hình hoặc tiêu đề Chúa Nhật của tuần trước khi trình chiếu.",
-    ),
-    separator=Separator(image="separator.png", background=WHITE),
+    cover=Cover(lines=(), style=THU_NAM.cover.style, note=""),
 )

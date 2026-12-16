@@ -214,7 +214,18 @@ export type WeeklyInput = {
   ketLe: number | null;
 };
 
-export type GenerateInput = WeeklyInput & { presentationId: number | null; types: PresentationType[] };
+/** One click on "Tạo PowerPoint": the week's input and the one deck to build from it. */
+export type GenerateInput = WeeklyInput & {
+  presentationId: number | null;
+  presentationType: PresentationType;
+  /** Without ".pptx"; empty for the deck's usual name ("THỨ 5", "CN"). */
+  fileName: string;
+  /** A picture uploaded to /api/presentation-images, as the first slide's background. */
+  coverImageId: number | null;
+};
+
+/** A picture for the first slide, already cropped to 16:9 by the server. */
+export type PresentationImage = { id: number; fileName: string; width: number; height: number; sizeBytes: number };
 
 export type Generation = {
   id: number;
@@ -229,6 +240,8 @@ export type Generation = {
   slideCount: number | null;
   warnings: PresentationWarning[];
   errorMessage: string | null;
+  /** The first slide's background picture, if one was chosen. */
+  coverImageId: number | null;
   createdAt: string;
   createdByName: string | null;
   /** Built from the week's input as it is now. */

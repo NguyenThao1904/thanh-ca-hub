@@ -22,7 +22,8 @@ from pptx import Presentation
 from pptx.dml.color import RGBColor
 from pptx.enum.text import MSO_ANCHOR, MSO_AUTO_SIZE, PP_ALIGN
 from pptx.opc.constants import RELATIONSHIP_TYPE as RT
-from pptx.oxml.ns import qn
+from pptx.oxml import parse_xml
+from pptx.oxml.ns import nsdecls, qn
 from pptx.presentation import Presentation as PresentationObject
 from pptx.slide import Slide
 from pptx.util import Emu
@@ -134,10 +135,10 @@ def _clean_package(prs: PresentationObject) -> None:
             prs.part.drop_rel(rel_id)
 
 
-def _set_properties(prs: PresentationObject, template: PresentationTemplate) -> None:
+def _set_properties(prs: PresentationObject, template: PresentationTemplate, title: str) -> None:
     properties = prs.core_properties
     now = datetime.now(UTC).replace(tzinfo=None, microsecond=0)
-    properties.title = template.title
+    properties.title = title
     properties.author = AUTHOR
     properties.last_modified_by = AUTHOR
     properties.subject = ""
@@ -147,6 +148,21 @@ def _set_properties(prs: PresentationObject, template: PresentationTemplate) -> 
     properties.revision = 1
     properties.created = now
     properties.modified = now
+
+
+def _picture_background(slide: Slide, image: bytes) -> None:
+    """The picture as the slide's own background (PowerPoint's Format Background > Picture fill),
+    stretched over the slide: it was cropped to the slide's proportions when it was uploaded."""
+    _part, rel_id = slide.part.get_or_add_image_part(io.BytesIO(image))
+    c_sld = slide._element.cSld
+    for old in c_sld.findall(qn("p:bg")):
+        c_sld.remove(old)
+    background = parse_xml(
+        f'<p:bg {nsdecls("p", "a", "r")}><p:bgPr><a:blipFill dpi="0" rotWithShape="1">'
+        f'<a:blip r:embed="{rel_id}"/><a:srcRect/><a:stretch><a:fillRect/></a:stretch></a:blipFill>'
+        "<a:effectLst/></p:bgPr></p:bg>"
+    )
+    c_sld.insert(0, background)
 
 
 # --- Text boxes ---------------------------------------------------------------------------
@@ -288,9 +304,10 @@ def layout_text(template: PresentationTemplate, heading: str | None, text: str, 
 
 
 class _Builder:
-    def __init__(self, template: PresentationTemplate, asset: Callable[[str], Path]):
+    def __init__(self, template: PresentationTemplate, asset: Callable[[str], Path], cover_image: bytes | None):
         self.template = template
         self.asset = asset
+        self.cover_image = cover_image
         self.prs, self.layout = _new_presentation(template)
         self.warnings: list[dict[str, Any]] = []
 
@@ -307,16 +324,20 @@ class _Builder:
     def cover(self) -> None:
         cover = self.template.cover
         slide = self.new_slide()
-        add_text_box(
-            slide,
-            self.template.full_slide_box(),
-            "Trang bìa",
-            [[Run(line, cover.style.color)] for line in cover.lines],
-            cover.style,
-            cover.style.size,
-            self.template.insets,
-        )
-        slide.notes_slide.notes_text_frame.text = cover.note
+        if self.cover_image is not None:
+            _picture_background(slide, self.cover_image)
+        if cover.lines:
+            add_text_box(
+                slide,
+                self.template.full_slide_box(),
+                "Trang bìa",
+                [[Run(line, cover.style.color)] for line in cover.lines],
+                cover.style,
+                cover.style.size,
+                self.template.insets,
+            )
+        if cover.note:
+            slide.notes_slide.notes_text_frame.text = cover.note
 
     def separator(self) -> None:
         separator = self.template.separator
@@ -410,7 +431,7 @@ class _Builder:
         if len(fitted) > 1:
             self.warnings.append({"key": "warnings.textSplit", "params": {"section": "ALLELUIA", "count": len(fitted)}})
 
-    def build(self, content: WeeklyContent) -> RenderResult:
+    def build(self, content: WeeklyContent, title: str) -> RenderResult:
         for item in self.template.structure:
             if item == COVER:
                 self.cover()
@@ -427,7 +448,7 @@ class _Builder:
                 self.alleluia(content)
             else:  # pragma: no cover - templates are checked by the tests
                 raise ValueError(f"Unknown template item {item!r}")
-        _set_properties(self.prs, self.template)
+        _set_properties(self.prs, self.template, title)
         _clean_package(self.prs)
         buffer = io.BytesIO()
         self.prs.save(buffer)
@@ -438,6 +459,11 @@ def render_presentation(
     content: WeeklyContent,
     template: PresentationTemplate,
     asset: Callable[[str], Path] = bundled_asset,
+    *,
+    cover_image: bytes | None = None,
+    title: str | None = None,
 ) -> RenderResult:
-    """The deck for one template. `asset` finds fixed pictures (the separator logo) by file name."""
-    return _Builder(template, asset).build(content)
+    """The deck for one template. `asset` finds fixed pictures (the separator logo) by file name;
+    `cover_image` (JPEG, 16:9) is the first slide's background; `title` is stored in the file's
+    properties (the template's title by default)."""
+    return _Builder(template, asset, cover_image).build(content, title or template.title)

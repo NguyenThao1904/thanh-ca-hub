@@ -1,10 +1,11 @@
-"""Template "Thứ 5": the Thursday deck, THỨ NĂM.pptx.
+"""Template "Thứ 5": the Thursday deck, "THỨ 5.pptx" by default. The Sunday deck (cn.py) is the
+same apart from its first slide.
 
 Derived from the choir's own deck "THỨ 5 2B MV.pptx" (see docs/PRESENTATIONS.md):
 16:9 slides on dark blue #002060; section headings in yellow Arial Bold 40 pt at the top left;
 lyrics in white Arial Bold 80 pt (72 pt at least), justified, 3 pt tighter spacing, choruses in
 italics; the parish logo between sections, but not between Đáp ca and Alleluia; a cover
-slide with the week's title, edited by hand.
+slide with the week's title, edited by hand (over the picture uploaded for it, if any).
 """
 
 from .base import COVER, SEPARATOR, Cover, PresentationTemplate, Separator, TextStyle
@@ -15,9 +16,9 @@ YELLOW = "FFFF00"
 
 TEMPLATE = PresentationTemplate(
     id="THU_NAM",
-    version="THU_NAM_v1",
-    file_name="THỨ NĂM.pptx",
-    title="THỨ NĂM",
+    version="THU_NAM_v2",
+    file_name="THỨ 5.pptx",
+    title="THỨ 5",
     structure=(
         COVER,
         "nhap_le",

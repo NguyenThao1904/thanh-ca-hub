@@ -404,7 +404,7 @@ def _weekly_text(value: Any) -> str:
     return value
 
 
-_song_slot = _whole_number(1, 2**62, "errors.invalidInput", optional=True)
+_optional_id = _whole_number(1, 2**62, "errors.invalidInput", optional=True)
 
 
 def _song_list(value: Any) -> list[int | None]:
@@ -416,10 +416,10 @@ def _song_list(value: Any) -> list[int | None]:
         value = [value]
     if len(value) > MAX_HIEP_LE_SONGS:
         raise _error("errors.invalidInput")
-    return [_song_slot.func(item) for item in value]
+    return [_optional_id.func(item) for item in value]
 
 
-SongSlot = Annotated[int | None, _song_slot]
+SongSlot = Annotated[int | None, _optional_id]
 SongList = Annotated[list[int | None], BeforeValidator(_song_list)]
 WeeklyText = Annotated[str, BeforeValidator(_weekly_text)]
 
@@ -443,12 +443,47 @@ class WeeklyInput(InputModel):
         return [] if value is None else [value]
 
 
+_FILE_NAME_FORBIDDEN = re.compile(r'[\\/:*?"<>|]+')
+# Names Windows cannot give a file, whatever the extension.
+_RESERVED_FILE_NAMES = {
+    "CON",
+    "PRN",
+    "AUX",
+    "NUL",
+    *(f"COM{n}" for n in range(1, 10)),
+    *(f"LPT{n}" for n in range(1, 10)),
+}
+MAX_DECK_NAME = 100
+
+
+def _deck_name(value: Any) -> str | None:
+    """The name of a generated deck, without ".pptx": characters that files cannot have become
+    "-". Empty means the default name ("THỨ 5", "CN")."""
+    if value is None:
+        return None
+    if not isinstance(value, str):
+        raise _error("errors.invalidInput")
+    name = clean_line(value)
+    if name.lower().endswith(".pptx"):
+        name = name[:-5]
+    name = clean_line(_FILE_NAME_FORBIDDEN.sub("-", "".join(char for char in name if char.isprintable())))
+    name = name.strip(" .")
+    if not name:
+        return None
+    if len(name) > MAX_DECK_NAME:
+        raise _error("errors.tooLong")
+    return f"{name}_" if name.upper() in _RESERVED_FILE_NAMES else name
+
+
 class GenerateInput(WeeklyInput):
-    """The week's input (flat, so each mistake is reported on its own field), plus which decks to build."""
+    """The week's input (flat, so each mistake is reported on its own field), plus the deck to build:
+    Thứ 5 or CN, its file name and the picture of its first slide."""
 
     # Empty for a new week; the id of a saved week to update it and generate again.
     presentation_id: int | None = None
-    types: list[PresentationTypeName] = Field(min_length=1, max_length=2)
+    presentation_type: PresentationTypeName
+    file_name: Annotated[str | None, BeforeValidator(_deck_name)] = None
+    cover_image_id: Annotated[int | None, _optional_id] = None
 
 
 class SongRef(ApiModel):
@@ -481,6 +516,18 @@ class GenerationOut(ApiModel):
     created_by_name: str | None
     # Built from the week's input as it is now (not from an earlier version of it).
     current: bool
+    # The background picture of the first slide, if any.
+    cover_image_id: int | None
+
+
+class PresentationImageOut(ApiModel):
+    """A picture for the first slide, as prepared (cropped to 16:9)."""
+
+    id: int
+    file_name: str
+    width: int
+    height: int
+    size_bytes: int
 
 
 class WeeklyPresentationOut(ApiModel):

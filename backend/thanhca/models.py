@@ -354,10 +354,29 @@ class WeeklyPresentationSong(Base):
     song_id: Mapped[int] = mapped_column(BigId, ForeignKey("songs.id", ondelete="CASCADE"), index=True)
 
 
+class PresentationImage(Base):
+    """A picture uploaded for the first slide of a deck, where it is the background. Stored
+    already cropped to 16:9; removed a day after upload if no deck was made with it."""
+
+    __tablename__ = "presentation_images"
+    __table_args__ = ({"sqlite_autoincrement": True},)
+
+    id: Mapped[int] = mapped_column(BigId, primary_key=True)
+    storage_key: Mapped[str] = mapped_column(String(100), unique=True)
+    # The name of the uploaded file, as shown in the form.
+    file_name: Mapped[str] = mapped_column(String(255))
+    width: Mapped[int]
+    height: Mapped[int]
+    size_bytes: Mapped[int] = mapped_column(BigInteger)
+    created_at: Mapped[datetime] = mapped_column(default=utcnow, index=True)
+    created_by: Mapped[int | None] = mapped_column(BigId, ForeignKey("users.id", ondelete="SET NULL"), index=True)
+
+
 class PresentationGeneration(Base):
     """One generated deck, or a failed attempt: the history of "Tạo PowerPoint".
 
-    The files of one click share a batch, so "Tạo cả 2" is one entry in the history.
+    Each click makes one file (Thứ 5 or CN); its files share a batch (files made before
+    2026-12-16 could be two per click, "Tạo cả 2").
     """
 
     __tablename__ = "presentation_generations"
@@ -389,6 +408,10 @@ class PresentationGeneration(Base):
     # What the file was built from (song ids, titles and locations, Đáp ca, Alleluia), so the
     # history stays readable after songs or the input change.
     inputs: Mapped[dict[str, Any]] = mapped_column(JsonData, default=dict)
+    # The background picture of the first slide, if any (kept while a file refers to it).
+    cover_image_id: Mapped[int | None] = mapped_column(
+        BigId, ForeignKey("presentation_images.id", ondelete="SET NULL"), index=True
+    )
     created_at: Mapped[datetime] = mapped_column(default=utcnow, index=True)
     created_by: Mapped[int | None] = mapped_column(BigId, ForeignKey("users.id", ondelete="SET NULL"), index=True)
 

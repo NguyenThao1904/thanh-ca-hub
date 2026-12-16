@@ -15,7 +15,7 @@ ADMIN_READ_ENDPOINTS = [
     "/api/presentations/history",
     "/api/presentations/1",
     "/api/presentations/1/files/1",
-    "/api/presentations/1/download",
+    "/api/presentation-images/1",
 ]
 
 
@@ -62,7 +62,8 @@ def test_members_cannot_change_anything(app, member, sample_songs):
                 "file": ("a.pptx", b"PK", "application/vnd.openxmlformats-officedocument.presentationml.presentation")
             },
         ),
-        member.post("/api/presentations/generate", json={"types": ["THU_NAM"]}),
+        member.post("/api/presentations/generate", json={"presentationType": "THU_NAM"}),
+        member.post("/api/presentation-images", files={"file": ("a.png", b"\x89PNG\r\n\x1a\n", "image/png")}),
         member.delete("/api/presentations/1"),
     ]
     assert [response.status_code for response in attempts] == [403] * len(attempts)
