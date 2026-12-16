@@ -9,4 +9,4 @@ backend/data
 **/.env
 **/.env.*
 !**/.env.example
-*.zip
+**/*.zip

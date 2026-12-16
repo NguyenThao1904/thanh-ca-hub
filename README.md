@@ -112,7 +112,7 @@ variables (on a hosting platform).
 | `DATA_DIR` | `backend/data` | SQLite database and uploaded files |
 | `DATABASE_URL` | empty (SQLite) | PostgreSQL instead: `postgresql://user:password@host:5432/dbname` |
 | `STORAGE_BACKEND` | `local` | `local` (files in `DATA_DIR/files`) or `s3` (a bucket, see below) |
-| `S3_BUCKET`, `S3_ENDPOINT_URL`, `S3_REGION`, `S3_ACCESS_KEY_ID`, `S3_SECRET_ACCESS_KEY`, `S3_PREFIX` | | For `STORAGE_BACKEND=s3`: Cloudflare R2, Amazon S3, Google Cloud Storage (HMAC keys), MinIO, Supabase Storage. Keep the bucket private. |
+| `S3_BUCKET`, `S3_ENDPOINT_URL`, `S3_REGION`, `S3_ACCESS_KEY_ID`, `S3_SECRET_ACCESS_KEY`, `S3_PREFIX` | | For `STORAGE_BACKEND=s3`: Cloudflare R2, Backblaze B2, Amazon S3, Google Cloud Storage (HMAC keys), MinIO, Supabase Storage. Keep the bucket private. |
 | `SESSION_DAYS` | `30` | People stay signed in this long after their last visit |
 | `COOKIE_SECURE` | `auto` | Secure cookies on HTTPS (`auto` needs `--proxy-headers` behind a proxy) |
 | `AUTO_MIGRATE` | `true` | Update the database tables when the server starts |
@@ -165,28 +165,63 @@ songs.your-parish.org {
 Update to a new version: `git pull && docker compose up -d --build` (database changes are applied
 automatically).
 
-### Option B: Google Cloud Run (or Render, Fly.io, Railway)
+### Option B: Render (free plan), with Neon and a bucket
 
-These platforms have no permanent disk, so use a hosted PostgreSQL database and a bucket:
+Render's free plan builds and runs the Docker image, but has no permanent disk and sleeps after
+15 minutes without visitors (the next visit then waits about a minute). So the database goes to
+PostgreSQL on Neon and the files to an S3-compatible bucket. All three have free plans.
 
-1. **Database**: create a free PostgreSQL database (e.g. [Neon](https://neon.tech) or
-   [Supabase](https://supabase.com)) and copy its connection string.
-2. **Files**: create a private bucket, e.g. Cloudflare R2 (10 GB free), and an API token with
-   read/write access to it.
-3. Deploy the image (from the repository folder):
+1. **Database**: create a project on [Neon](https://neon.tech) in the region *AWS Asia Pacific
+   (Singapore)* and copy its connection string (`postgresql://...?sslmode=require`) with
+   **connection pooling turned off**: the host name must not contain `-pooler`. Database updates
+   take a lock that does not work through the pooler.
+2. **Files**: create a **private** bucket and a key that can read and write it:
+   - [Cloudflare R2](https://developers.cloudflare.com/r2/) (10 GB free, asks for a card): endpoint
+     `https://<account id>.r2.cloudflarestorage.com`, region `auto`, an *R2 API token* with
+     *Object Read & Write* on the bucket.
+   - or [Backblaze B2](https://www.backblaze.com/cloud-storage) (10 GB free): endpoint
+     `https://s3.<region>.backblazeb2.com` (shown on the bucket page), region `<region>` (e.g.
+     `us-west-004`), an *application key* limited to the bucket.
+3. **Your library**: put these settings in `backend/.env.render` (never committed: git and Docker
+   ignore `.env.*` files):
 
-   ```bash
-   gcloud run deploy thanhca --source . --region asia-southeast1 --allow-unauthenticated \
-     --set-env-vars "DATABASE_URL=postgresql://...,STORAGE_BACKEND=s3,S3_BUCKET=thanhca,S3_ENDPOINT_URL=https://<account>.r2.cloudflarestorage.com,S3_REGION=auto,S3_ACCESS_KEY_ID=...,S3_SECRET_ACCESS_KEY=..."
+   ```ini
+   DATABASE_URL=postgresql://...?sslmode=require
+   STORAGE_BACKEND=s3
+   S3_BUCKET=thanhca
+   S3_ENDPOINT_URL=https://...
+   S3_REGION=auto
+   S3_ACCESS_KEY_ID=...
+   S3_SECRET_ACCESS_KEY=...
    ```
 
-   (Store the secrets in Secret Manager for a long-lived setup.)
-4. Create the first admin from your computer, pointed at the same database:
+   then copy the library there (in `backend/`):
 
    ```bash
-   cd backend
-   DATABASE_URL="postgresql://..." uv run thanhca create-admin --email you@example.org --name "Your Name"
+   uv run thanhca copy-data --to .env.render
    ```
+
+   It creates the tables in Neon, uploads every file to the bucket, then copies every user, song,
+   weekly deck and history entry with the same ids. People sign in with their usual password. The
+   Neon database must be empty; if the copy fails, nothing is kept and you can run it again. The copy
+   uses the code in your folder, so deploy that same version: commit and push it first.
+   To start from an empty library instead, create the first admin:
+   `DATABASE_URL="postgresql://..." uv run thanhca create-admin --email you@example.org`.
+4. **Render**: *New → Blueprint*, then connect the GitHub repository. Render reads
+   [render.yaml](render.yaml) (Docker, free plan, Singapore) and asks for the values from
+   `.env.render` (change them later in the service's *Environment* tab). The site is at
+   `https://<name>.onrender.com`; a custom domain can be added in the service's settings. Every push
+   to `main` deploys again, and database changes are applied when the new version starts.
+
+**Google Cloud Run** works the same way. It needs a billing account, and wakes up in seconds rather
+than a minute. Do steps 1–3, then deploy from the repository folder:
+
+```bash
+gcloud run deploy thanhca --source . --region asia-southeast1 --allow-unauthenticated \
+  --set-env-vars "DATABASE_URL=postgresql://...,STORAGE_BACKEND=s3,S3_BUCKET=thanhca,S3_ENDPOINT_URL=https://<account>.r2.cloudflarestorage.com,S3_REGION=auto,S3_ACCESS_KEY_ID=...,S3_SECRET_ACCESS_KEY=..."
+```
+
+(Store the secrets in Secret Manager for a long-lived setup.)
 
 ### Option C: a Linux server without Docker
 
@@ -201,7 +236,17 @@ Caddy or nginx.
   the database and all files, safe while the app is running. With Docker:
   `docker compose exec app thanhca backup --output /data/backup-$(date +%F).zip`, then copy it off the
   server. Restore: stop the app and unzip into the data folder.
-- **PostgreSQL / bucket** (option B): your providers' backups, or `pg_dump`.
+- **PostgreSQL + bucket** (option B): copy the hosted library into a new folder on your computer.
+  The folder is then a complete copy (SQLite database and files) that the app can run on:
+
+  ```bash
+  cd backend
+  DATA_DIR=data/copy-2026-12-16 uv run thanhca copy-data --from .env.render
+  ```
+
+  In PowerShell, set `$env:DATA_DIR = "data/copy-2026-12-16"` first, and `Remove-Item Env:DATA_DIR`
+  afterwards. `backend/data` is ignored by git. Run `thanhca backup` with the same `DATA_DIR` to get
+  one zip file. Neon also keeps a short history to restore the database from.
 - Anyone can also export the whole catalogue to Excel from the library page.
 
 ---
@@ -233,7 +278,7 @@ The API returns translation keys for errors; a test checks that each one exists.
 ```
 backend/                Python API and server (package `thanhca`)
   thanhca/routers/      HTTP endpoints
-  thanhca/services/     search, songs and files, categories, users, export
+  thanhca/services/     search, songs and files, categories, users, export, copy-data
   thanhca/migrations/   database migrations
   tests/                pytest
 frontend/               React web app

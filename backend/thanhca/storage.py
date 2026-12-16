@@ -3,8 +3,8 @@
 - LocalStorage: a folder on the server's disk (data/files). Simple, good for a
   single server or a VM with a persistent disk. Files are streamed by the API
   after the permission check.
-- S3Storage: any S3-compatible bucket (Amazon S3, Cloudflare R2, Google Cloud
-  Storage with HMAC keys, MinIO, Supabase Storage). The bucket stays private;
+- S3Storage: any S3-compatible bucket (Amazon S3, Cloudflare R2, Backblaze B2, Google
+  Cloud Storage with HMAC keys, MinIO, Supabase Storage). The bucket stays private;
   after the permission check the API redirects to a link that expires in an hour.
 """
 
@@ -120,7 +120,14 @@ class S3Storage:
             region_name=settings.s3_region or None,
             aws_access_key_id=settings.s3_access_key_id or None,
             aws_secret_access_key=settings.s3_secret_access_key or None,
-            config=Config(signature_version="s3v4", retries={"max_attempts": 3, "mode": "standard"}),
+            config=Config(
+                signature_version="s3v4",
+                retries={"max_attempts": 3, "mode": "standard"},
+                # Checksums only where S3 requires them: some S3-compatible services do not accept
+                # the checksum headers that recent boto3 versions add to every upload by default.
+                request_checksum_calculation="when_required",
+                response_checksum_validation="when_required",
+            ),
         )
         self._origin: str | None = None
 

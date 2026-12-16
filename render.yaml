@@ -1,0 +1,33 @@
+# Render Blueprint: the app on Render's free plan, built from the Dockerfile.
+#
+# Free web services have no permanent disk, so the database is PostgreSQL (e.g. Neon) and the
+# files are in an S3-compatible bucket (e.g. Cloudflare R2 or Backblaze B2). Render asks for
+# the values marked `sync: false` when the Blueprint is created; change them later under the
+# service's Environment tab. Steps: README.md, "Deploy", option B.
+services:
+  - type: web
+    name: thanhca
+    runtime: docker
+    plan: free
+    region: singapore
+    # Answers without touching the database.
+    healthCheckPath: /api/session
+    envVars:
+      # Neon: the connection string, postgresql://...?sslmode=require, with connection pooling
+      # turned off (no "-pooler" in the host name: migrations take a lock the pooler cannot keep)
+      - key: DATABASE_URL
+        sync: false
+      - key: STORAGE_BACKEND
+        value: s3
+      - key: S3_BUCKET
+        sync: false
+      # R2: https://<account id>.r2.cloudflarestorage.com   B2: https://s3.<region>.backblazeb2.com
+      - key: S3_ENDPOINT_URL
+        sync: false
+      # R2: auto   B2: the region in the endpoint, e.g. us-west-004
+      - key: S3_REGION
+        sync: false
+      - key: S3_ACCESS_KEY_ID
+        sync: false
+      - key: S3_SECRET_ACCESS_KEY
+        sync: false

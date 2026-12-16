@@ -40,7 +40,9 @@ ENV PATH="/app/backend/.venv/bin:$PATH" \
 
 RUN useradd --create-home --uid 10001 thanhca && mkdir -p /data && chown thanhca /data
 USER thanhca
-VOLUME ["/data"]
+# /data holds the SQLite database and files: mount a volume there (docker compose does).
+# No VOLUME instruction: some hosting platforms refuse it, and with PostgreSQL and a bucket
+# (Render, Cloud Run) nothing is kept in /data.
 EXPOSE 8000
 
 HEALTHCHECK --interval=60s --timeout=5s --start-period=20s \

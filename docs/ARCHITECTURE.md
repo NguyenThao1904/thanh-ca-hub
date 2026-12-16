@@ -115,7 +115,7 @@ optimised around one flow:
 | Validation | **Pydantic 2** | Request bodies are validated in one place; errors are translation keys per field |
 | Passwords | **Argon2id** (`argon2-cffi`) | Current recommendation for password hashing |
 | Excel export | **openpyxl** | Real `.xlsx` files with a bold, frozen header row |
-| File storage | Local folder, or **S3-compatible** (`boto3`) | Simple on one server; a bucket (Cloudflare R2, S3, GCS, MinIO, Supabase Storage) on stateless hosting |
+| File storage | Local folder, or **S3-compatible** (`boto3`) | Simple on one server; a bucket (Cloudflare R2, Backblaze B2, S3, GCS, MinIO, Supabase Storage) on stateless hosting |
 | Web app | **React 19 + TypeScript + Vite** | The screens from the first version, kept as they were |
 | Routing / data | **React Router 7** (library mode) + **TanStack Query 5** | URL-driven library state; caching, loading and error states |
 | Styling | **Tailwind CSS 4** + small in-house components | Responsive UI without a heavy component framework |
@@ -142,7 +142,8 @@ plans). Search does not depend on database features: accent-free copies of the t
   download fees.
 - Scanned pages are downscaled in the browser before upload (max 3000 px, JPEG), so an A4 page is
   typically 300–700 KB. The database stores **storage keys, never URLs**, so changing storage later is
-  a matter of copying the files.
+  a matter of copying the files: `thanhca copy-data` copies the database and the files together
+  (for example from SQLite and a folder to PostgreSQL and a bucket, and back for a local copy).
 
 ### Why this auth approach
 
@@ -427,13 +428,14 @@ thanh-ca-hub/
 │  │  ├─ errors.py                  error format and handlers
 │  │  ├─ routers/                   auth, songs (+ files, lyrics, export), admin, presentations
 │  │  ├─ services/                  search, songs, lyrics, presentations, categories, users, stats, export,
-│  │  │                             catalog (CSV catalogue + lyrics of matching .pptx, `thanhca import-catalog`)
+│  │  │                             catalog (CSV catalogue + lyrics of matching .pptx, `thanhca import-catalog`),
+│  │  │                             transfer (copy database + files to another place, `thanhca copy-data`)
 │  │  ├─ presentation/              PowerPoint: templates, text fitting, rendering, old-deck import
 │  │  ├─ storage.py, files.py       local / S3 storage; file type detection and limits
 │  │  ├─ text.py, location.py       Vietnamese text folding; location codes and queries
 │  │  ├─ audit.py                   history entries
 │  │  ├─ sample_data.py             36 fictional songs (`thanhca seed`)
-│  │  └─ cli.py                     migrate, create-admin, seed, import-catalog, cleanup, backup
+│  │  └─ cli.py                     migrate, create-admin, seed, import-catalog, cleanup, backup, copy-data
 │  └─ tests/                        pytest: search, songs, files, lyrics, presentations, import, permissions, …
 └─ frontend/                        React web app (Vite)
    ├─ index.html, public/           icons, manifest
@@ -472,8 +474,8 @@ thanh-ca-hub/
 - **Input**: Pydantic validation with length limits, Unicode NFC normalisation, LIKE-wildcard
   escaping in search, parameterised SQL everywhere (SQLAlchemy), database constraints as a backstop.
 - **Errors**: people see friendly messages; technical details go to the server log only.
-- **Backups**: `thanhca backup` (SQLite + local files, safe while running), or the provider's backups
-  for PostgreSQL and buckets. The Excel export is a human-readable copy of the catalogue.
+- **Backups**: `thanhca backup` (SQLite + local files, safe while running). With PostgreSQL and a bucket,
+  `thanhca copy-data --from` makes a local copy (SQLite + files), or use the providers' backups. The Excel export is a human-readable copy of the catalogue.
 
 ---
 

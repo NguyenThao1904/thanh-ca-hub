@@ -1,4 +1,4 @@
-"""Command line tasks: `thanhca migrate | create-admin | seed | import-catalog | cleanup | backup`.
+"""Command line tasks: `thanhca migrate | create-admin | seed | import-catalog | cleanup | backup | copy-data`.
 
 Run them from the backend folder with `uv run thanhca ...` (they use the same
 settings as the server: environment variables or backend/.env).
@@ -141,8 +141,8 @@ def backup(settings: Settings, args: argparse.Namespace) -> int:
     """
     if not settings.is_sqlite:
         print(
-            "The database is PostgreSQL: back it up with your provider's backups or `pg_dump`.\n"
-            "Uploaded files: copy the files folder or the bucket.",
+            "The database is PostgreSQL: copy the library (database and files) into a local folder with\n"
+            "`thanhca copy-data --from <its settings file>` (see README, Backups), or use your provider's backups.",
             file=sys.stderr,
         )
         return 1
@@ -171,6 +171,44 @@ def backup(settings: Settings, args: argparse.Namespace) -> int:
                         files += 1
     note = "" if settings.storage_backend == "local" else " (files are in the S3 bucket, not in this backup)"
     print(f"Backup written to {target}: database and {files} files{note}.")
+    return 0
+
+
+def copy_data(settings: Settings, args: argparse.Namespace) -> int:
+    """Copies the database and files to the place a settings file describes (--to), or from it (--from).
+
+    The other side is read from that file only (DATABASE_URL, STORAGE_BACKEND, S3_..., DATA_DIR);
+    this side uses the usual settings. The target database must be new and empty.
+    """
+    from .services.transfer import TransferError, copy_library, describe, settings_from_file
+
+    try:
+        other = settings_from_file(Path(args.to or args.from_))
+    except TransferError as error:
+        print(error, file=sys.stderr)
+        return 1
+    source, target = (settings, other) if args.to else (other, settings)
+    print(f"From: {describe(source)}")
+    print(f"To:   {describe(target)}")
+    try:
+        report = copy_library(source, target, progress=print)
+    except TransferError as error:
+        print(error, file=sys.stderr)
+        return 1
+
+    rows = report.rows
+    print(
+        f"Copied {rows.get('songs', 0)} songs, {rows.get('categories', 0)} categories, {rows.get('users', 0)} users, "
+        f"{rows.get('weekly_presentations', 0)} weekly decks, {rows.get('audit_logs', 0)} history entries "
+        f"and {report.files} files. People sign in again with their usual password."
+    )
+    if report.missing_files:
+        print(
+            f"{len(report.missing_files)} files listed in the database were missing and not copied: "
+            + ", ".join(report.missing_files[:10])
+            + (" ..." if len(report.missing_files) > 10 else ""),
+            file=sys.stderr,
+        )
     return 0
 
 
@@ -206,6 +244,22 @@ def main(argv: list[str] | None = None) -> int:
     save = commands.add_parser("backup", help="zip the SQLite database and uploaded files")
     save.add_argument("--output", help="zip file to write (default: thanhca-backup-<date>.zip)")
     save.set_defaults(run=backup)
+
+    copy = commands.add_parser(
+        "copy-data",
+        help="copy the database and files to another place (e.g. PostgreSQL and a bucket), or from it",
+    )
+    direction = copy.add_mutually_exclusive_group(required=True)
+    direction.add_argument(
+        "--to", metavar="SETTINGS_FILE", help="settings file of the place to copy to; its database must be empty"
+    )
+    direction.add_argument(
+        "--from",
+        dest="from_",
+        metavar="SETTINGS_FILE",
+        help="settings file of the place to copy from; this side's database must be empty",
+    )
+    copy.set_defaults(run=copy_data)
 
     args = parser.parse_args(argv)
     # Vietnamese names print correctly even when the console is not UTF-8.
