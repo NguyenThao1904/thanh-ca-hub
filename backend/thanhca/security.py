@@ -26,7 +26,7 @@ def hash_password(password: str) -> str:
 
 
 def verify_password(password_hash: str | None, password: str) -> bool:
-    """Constant work whether or not the account exists, so response times do not reveal emails."""
+    """Constant work whether or not the account exists, so response times do not reveal usernames."""
     global _dummy_hash
     if password_hash is None:
         if _dummy_hash is None:
@@ -77,20 +77,20 @@ class LoginLimiter:
             return 0
         return len(failures)
 
-    def allowed(self, address: str, email: str) -> bool:
+    def allowed(self, address: str, username: str) -> bool:
         now = time.monotonic()
         with self._lock:
             return (
                 self._recent(f"address:{address}", now) < self.per_address
-                and self._recent(f"account:{email}|{address}", now) < self.per_account
+                and self._recent(f"account:{username}|{address}", now) < self.per_account
             )
 
-    def failed(self, address: str, email: str) -> None:
+    def failed(self, address: str, username: str) -> None:
         now = time.monotonic()
         with self._lock:
             self._failures[f"address:{address}"].append(now)
-            self._failures[f"account:{email}|{address}"].append(now)
+            self._failures[f"account:{username}|{address}"].append(now)
 
-    def succeeded(self, address: str, email: str) -> None:
+    def succeeded(self, address: str, username: str) -> None:
         with self._lock:
-            self._failures.pop(f"account:{email}|{address}", None)
+            self._failures.pop(f"account:{username}|{address}", None)

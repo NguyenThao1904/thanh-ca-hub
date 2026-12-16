@@ -20,7 +20,7 @@ folder structure, security and MVP scope.
 | Database | **SQLite** by default (one file, nothing to install); **PostgreSQL** by changing one setting. Same code and tests for both. |
 | Search | Accent-insensitive matching on accent-free copies of the text computed in Python, location-code parsing, relevance ranking |
 | Files | Private: a folder on the server, or any S3-compatible bucket. Every file goes through a permission check. |
-| Auth | Email + password, admin-created accounts, server-side sessions in an HttpOnly cookie. No email server needed. |
+| Auth | Username + password, admin-created accounts, server-side sessions in an HttpOnly cookie. No email server needed. |
 | UI language | Vietnamese by default with an English switch (all copy from the spec is used verbatim in English) |
 | Weekly PowerPoint | Lyrics imported **once** from the old one-song decks (reviewed by an admin) into the database; THỨ 5.pptx or CN.pptx generated from it with python-pptx (one form, the day chosen, an optional first-slide picture). Design: [PRESENTATIONS.md](PRESENTATIONS.md) |
 
@@ -148,7 +148,7 @@ plans). Search does not depend on database features: accent-free copies of the t
 ### Why this auth approach
 
 A choir does not need social logins or self-service registration. **Admins create accounts**
-(email + temporary password) on the Users page. Members change their password in Settings, and
+(username + temporary password) on the Users page. Members change their password in Settings, and
 forgotten passwords are reset by an admin. No email server is needed. The first admin is created
 with `thanhca create-admin`.
 
@@ -230,7 +230,7 @@ and history entries never point to a different song.
 | column | type | notes |
 |---|---|---|
 | id | integer PK | |
-| email | varchar(254) unique | stored lower-case; only admins see other people's email |
+| username | varchar(254) unique | 3–50 characters `a-z 0-9 . _ -`, stored lower-case without accents ("Thảo" → `thao`); only admins see other people's username. Was `email` until migration 0006 (the unique constraint is still named `uq_users_email`) |
 | password_hash | varchar | Argon2id |
 | display_name | varchar(100) | |
 | role | `admin` \| `member` | check constraint |
@@ -319,7 +319,7 @@ described in [PRESENTATIONS.md](PRESENTATIONS.md) §2 (migrations `0002_presenta
 
 | Route | Who | Content |
 |---|---|---|
-| `/login` | public | email + password, language switch |
+| `/login` | public | username + password, language switch |
 | `/` | → `/songs` | the library is the home page |
 | `/songs` | all | **Song Library**: search, category/binder chips, sort, table/cards, pagination, Excel export |
 | `/songs/:id` | all | details: big location, info, images (lightbox), PDF preview, presentation lyrics (read-only); admin Edit/Delete and change history |
@@ -459,7 +459,7 @@ thanh-ca-hub/
   are refused for every protected endpoint.
 - **Sessions**: random 256-bit tokens; only hashes are stored; HttpOnly, SameSite=Lax cookies, Secure
   over HTTPS; sliding expiry; ended on sign-out, deactivation and password change.
-- **Passwords**: Argon2id, 8–72 characters, constant-time answers for unknown emails, sign-in rate
+- **Passwords**: Argon2id, 8–72 characters, constant-time answers for unknown usernames, sign-in rate
   limiting per address and per account, current password required to change it.
 - **CSRF**: requests that change data must carry `X-Requested-With: thanhca`, which other websites
   cannot add without CORS (not enabled); SameSite cookies as a second layer.

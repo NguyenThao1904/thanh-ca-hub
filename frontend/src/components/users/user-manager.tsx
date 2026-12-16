@@ -18,7 +18,7 @@ type DialogState =
   | { kind: "password"; user: ManagedUser }
   | { kind: "deactivate"; user: ManagedUser }
   | { kind: "delete"; user: ManagedUser }
-  | { kind: "share"; name: string; password: string }
+  | { kind: "share"; name: string; username: string; password: string }
   | null;
 
 function generatePassword(length = 12) {
@@ -71,7 +71,7 @@ export function UserManager({ users, currentUserId }: { users: ManagedUser[]; cu
                   <Badge tone={user.role === "admin" ? "brand" : "neutral"}>{t(`users.role.${user.role}`)}</Badge>
                   <Badge tone={user.isActive ? "success" : "danger"}>{user.isActive ? t("users.active") : t("users.inactive")}</Badge>
                 </p>
-                <p className="mt-0.5 truncate text-[15px] text-stone-600">{user.email}</p>
+                <p className="mt-0.5 truncate text-[15px] text-stone-600">{user.username}</p>
                 <p className="mt-0.5 text-sm text-stone-500">
                   {t("users.lastSignIn")}: {user.lastSignInAt ? formatDateTime(user.lastSignInAt, locale) : t("users.never")}
                 </p>
@@ -120,8 +120,8 @@ export function UserManager({ users, currentUserId }: { users: ManagedUser[]; cu
       {dialog?.kind === "add" ? (
         <AddUserDialog
           onClose={() => setDialog(null)}
-          onCreated={(name, password) => {
-            setDialog({ kind: "share", name, password });
+          onCreated={(created, password) => {
+            setDialog({ kind: "share", name: created.displayName, username: created.username, password });
             void refreshData();
           }}
         />
@@ -143,11 +143,13 @@ export function UserManager({ users, currentUserId }: { users: ManagedUser[]; cu
         <ResetPasswordDialog
           user={dialog.user}
           onClose={() => setDialog(null)}
-          onReset={(password) => setDialog({ kind: "share", name: dialog.user.displayName, password })}
+          onReset={(password) => setDialog({ kind: "share", name: dialog.user.displayName, username: dialog.user.username, password })}
         />
       ) : null}
 
-      {dialog?.kind === "share" ? <SharePasswordDialog name={dialog.name} password={dialog.password} onClose={() => setDialog(null)} /> : null}
+      {dialog?.kind === "share" ? (
+        <SharePasswordDialog name={dialog.name} username={dialog.username} password={dialog.password} onClose={() => setDialog(null)} />
+      ) : null}
 
       <ConfirmDialog
         open={dialog?.kind === "deactivate"}
@@ -168,7 +170,7 @@ export function UserManager({ users, currentUserId }: { users: ManagedUser[]; cu
         pending={pending}
         onConfirm={() => dialog?.kind === "delete" && run(() => api(`/users/${dialog.user.id}`, { method: "DELETE" }), t("users.deleted"))}
       >
-        {dialog?.kind === "delete" ? <p>{t("users.deleteMessage", { name: dialog.user.displayName, email: dialog.user.email })}</p> : null}
+        {dialog?.kind === "delete" ? <p>{t("users.deleteMessage", { name: dialog.user.displayName, username: dialog.user.username })}</p> : null}
       </ConfirmDialog>
     </>
   );
@@ -216,10 +218,33 @@ function PasswordInput({
   );
 }
 
-function AddUserDialog({ onClose, onCreated }: { onClose: () => void; onCreated: (name: string, password: string) => void }) {
+function UsernameInput({
+  control,
+  value,
+  onChange,
+}: {
+  control: { id: string; "aria-invalid"?: true; "aria-describedby"?: string };
+  value: string;
+  onChange: (value: string) => void;
+}) {
+  return (
+    <Input
+      {...control}
+      value={value}
+      onChange={(event) => onChange(event.target.value)}
+      autoComplete="off"
+      autoCapitalize="none"
+      autoCorrect="off"
+      spellCheck={false}
+      maxLength={50}
+    />
+  );
+}
+
+function AddUserDialog({ onClose, onCreated }: { onClose: () => void; onCreated: (created: ManagedUser, password: string) => void }) {
   const { t } = useI18n();
   const [displayName, setDisplayName] = useState("");
-  const [email, setEmail] = useState("");
+  const [username, setUsername] = useState("");
   const [role, setRole] = useState<Role>("member");
   const [password, setPassword] = useState(() => generatePassword());
   const { errors, formError, fromError, reset } = useFormErrors();
@@ -230,9 +255,9 @@ function AddUserDialog({ onClose, onCreated }: { onClose: () => void; onCreated:
     reset();
     setPending(true);
     try {
-      const created = await api<ManagedUser>("/users", { method: "POST", body: { displayName, email, role, password } });
+      const created = await api<ManagedUser>("/users", { method: "POST", body: { displayName, username, role, password } });
       toast.success(t("users.created"));
-      onCreated(created.displayName, password);
+      onCreated(created, password);
     } catch (error) {
       fromError(error);
     } finally {
@@ -247,18 +272,8 @@ function AddUserDialog({ onClose, onCreated }: { onClose: () => void; onCreated:
         <Field id="user-name" label={t("users.displayName")} required error={errors.displayName}>
           {(control) => <Input {...control} value={displayName} onChange={(event) => setDisplayName(event.target.value)} maxLength={100} data-autofocus />}
         </Field>
-        <Field id="user-email" label={t("users.email")} required error={errors.email}>
-          {(control) => (
-            <Input
-              {...control}
-              type="email"
-              inputMode="email"
-              autoCapitalize="none"
-              spellCheck={false}
-              value={email}
-              onChange={(event) => setEmail(event.target.value)}
-            />
-          )}
+        <Field id="user-username" label={t("users.username")} required hint={t("users.usernameHelp")} error={errors.username}>
+          {(control) => <UsernameInput control={control} value={username} onChange={setUsername} />}
         </Field>
         <Field id="user-role" label={t("users.role")} required>
           {(control) => (
@@ -287,6 +302,7 @@ function AddUserDialog({ onClose, onCreated }: { onClose: () => void; onCreated:
 function EditUserDialog({ user, isSelf, onClose, onSaved }: { user: ManagedUser; isSelf: boolean; onClose: () => void; onSaved: () => void }) {
   const { t } = useI18n();
   const [displayName, setDisplayName] = useState(user.displayName);
+  const [username, setUsername] = useState(user.username);
   const [role, setRole] = useState<Role>(user.role);
   const { errors, formError, fromError, reset } = useFormErrors();
   const [pending, setPending] = useState(false);
@@ -296,7 +312,7 @@ function EditUserDialog({ user, isSelf, onClose, onSaved }: { user: ManagedUser;
     reset();
     setPending(true);
     try {
-      await api(`/users/${user.id}`, { method: "PATCH", body: { displayName, role } });
+      await api(`/users/${user.id}`, { method: "PATCH", body: { displayName, username, role } });
       toast.success(t("users.saved"));
       onSaved();
     } catch (error) {
@@ -307,11 +323,14 @@ function EditUserDialog({ user, isSelf, onClose, onSaved }: { user: ManagedUser;
   }
 
   return (
-    <Dialog open onClose={onClose} title={t("users.editTitle")} description={user.email} dismissible={!pending}>
+    <Dialog open onClose={onClose} title={t("users.editTitle")} description={user.username} dismissible={!pending}>
       <form onSubmit={submit} noValidate className="space-y-4">
         {formError ? <FormAlert>{t(formError.message, formError.params)}</FormAlert> : null}
         <Field id="edit-user-name" label={t("users.displayName")} required error={errors.displayName}>
           {(control) => <Input {...control} value={displayName} onChange={(event) => setDisplayName(event.target.value)} maxLength={100} data-autofocus />}
+        </Field>
+        <Field id="edit-user-username" label={t("users.username")} required hint={t("users.usernameHelp")} error={errors.username}>
+          {(control) => <UsernameInput control={control} value={username} onChange={setUsername} />}
         </Field>
         <Field id="edit-user-role" label={t("users.role")} required hint={isSelf ? t("errors.notYourself") : undefined}>
           {(control) => (
@@ -361,7 +380,7 @@ function ResetPasswordDialog({ user, onClose, onReset }: { user: ManagedUser; on
   }
 
   return (
-    <Dialog open onClose={onClose} title={t("users.resetTitle", { name: user.displayName })} description={user.email} dismissible={!pending}>
+    <Dialog open onClose={onClose} title={t("users.resetTitle", { name: user.displayName })} description={user.username} dismissible={!pending}>
       <form onSubmit={submit} noValidate className="space-y-4">
         {formError ? <FormAlert>{t(formError.message, formError.params)}</FormAlert> : null}
         <Field id="reset-password" label={t("users.newPassword")} required hint={t("users.passwordHelp")} error={errors.password}>
@@ -380,7 +399,7 @@ function ResetPasswordDialog({ user, onClose, onReset }: { user: ManagedUser; on
   );
 }
 
-function SharePasswordDialog({ name, password, onClose }: { name: string; password: string; onClose: () => void }) {
+function SharePasswordDialog({ name, username, password, onClose }: { name: string; username: string; password: string; onClose: () => void }) {
   const { t } = useI18n();
   const [copied, setCopied] = useState(false);
 
@@ -397,7 +416,10 @@ function SharePasswordDialog({ name, password, onClose }: { name: string; passwo
   return (
     <Dialog open onClose={onClose} title={t("users.password")}>
       <p className="text-[15px] text-stone-700">{t("users.passwordShare", { name })}</p>
-      <div className="mt-4 flex items-center gap-2 rounded-lg border border-stone-200 bg-stone-50 p-3">
+      <p className="mt-4 text-[15px] text-stone-700">
+        {t("users.username")}: <span className="font-mono font-semibold break-all text-stone-900 select-all">{username}</span>
+      </p>
+      <div className="mt-2 flex items-center gap-2 rounded-lg border border-stone-200 bg-stone-50 p-3">
         <code className="min-w-0 flex-1 font-mono text-lg font-semibold break-all text-stone-900 select-all">{password}</code>
         <Button variant="secondary" size="sm" onClick={copy} icon={<Copy className={cn("size-4", copied && "text-emerald-700")} aria-hidden />}>
           {copied ? t("users.copied") : t("users.copy")}

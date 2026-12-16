@@ -8,15 +8,18 @@ import zipfile
 from pathlib import Path
 
 import boto3
+from alembic import command
 from alembic.autogenerate import compare_metadata
 from alembic.migration import MigrationContext
 from fastapi.testclient import TestClient
 from moto import mock_aws
 from openpyxl import load_workbook
+from sqlalchemy import text
 
 from thanhca.app import create_app
 from thanhca.cli import main as cli
 from thanhca.config import Settings
+from thanhca.db import Database, alembic_config, run_migrations
 from thanhca.models import Base
 from thanhca.storage import S3Storage
 
@@ -52,6 +55,40 @@ def test_migrations_match_the_models(app):
     with app.state.db.engine.connect() as connection:
         differences = compare_metadata(MigrationContext.configure(connection), Base.metadata)
     assert differences == []
+
+
+def test_migration_0006_turns_email_addresses_into_usernames(tmp_path):
+    database = Database(f"sqlite:///{(tmp_path / 'old.db').as_posix()}")
+    with database.engine.connect() as connection:
+        config = alembic_config(database.url)
+        config.attributes["connection"] = connection
+        command.upgrade(config, "0005")
+        connection.commit()
+    emails = ["Anna.Nguyen@example.org", "anna.nguyen@choir.test", "…", "Đức+choir@example.org", "user3@example.org"]
+    with database.engine.begin() as connection:
+        for user_id, email in enumerate(emails, start=1):
+            connection.execute(
+                text(
+                    "insert into users (id, email, password_hash, display_name, role, is_active, created_at,"
+                    " updated_at) values (:id, :email, 'x', 'X', 'member', 1, '2026-01-01', '2026-01-01')"
+                ),
+                {"id": user_id, "email": email},
+            )
+        connection.execute(
+            text(
+                "insert into sessions (token_hash, user_id, created_at, last_seen_at, expires_at)"
+                " values ('h', 1, '2026-01-01', '2026-01-01', '2099-01-01')"
+            )
+        )
+
+    run_migrations(database.engine)
+    with database.engine.connect() as connection:
+        usernames = connection.execute(text("select username from users order by id")).scalars().all()
+        sessions = connection.execute(text("select user_id from sessions")).scalars().all()
+    database.dispose()
+    assert usernames == ["anna.nguyen", "anna.nguyen2", "user3", "ducchoir", "user32"]
+    # The table was changed in place: nobody was signed out.
+    assert sessions == [1]
 
 
 def test_serves_the_web_app_with_a_strict_content_security_policy(tmp_path, settings):
@@ -91,8 +128,8 @@ def test_cli_creates_and_promotes_admins_and_loads_samples(tmp_path, monkeypatch
         cli(
             [
                 "create-admin",
-                "--email",
-                "Choir.Admin@Example.org",
+                "--username",
+                "Choir.Admin",
                 "--password",
                 "a-long-password",
                 "--name",
@@ -101,13 +138,13 @@ def test_cli_creates_and_promotes_admins_and_loads_samples(tmp_path, monkeypatch
         )
         == 0
     )
-    assert "Created admin account choir.admin@example.org" in capsys.readouterr().out
-    assert cli(["create-admin", "--email", "choir.admin@example.org", "--password", "another-password"]) == 0
+    assert "Created admin account choir.admin (Ca Trưởng)" in capsys.readouterr().out
+    assert cli(["create-admin", "--username", "choir.admin", "--password", "another-password"]) == 0
     assert "Updated admin account" in capsys.readouterr().out
-    assert cli(["create-admin", "--email", "x@example.org", "--password", "short"]) == 1
-    # A placeholder copied from the instructions is not an email address.
-    assert cli(["create-admin", "--email", "…", "--password", "a-long-password", "--name", "…"]) == 1
-    assert "Not a valid email address" in capsys.readouterr().err
+    assert cli(["create-admin", "--username", "someone", "--password", "short"]) == 1
+    # A placeholder copied from the instructions is not a username.
+    assert cli(["create-admin", "--username", "…", "--password", "a-long-password", "--name", "…"]) == 1
+    assert "Not a valid username" in capsys.readouterr().err
     assert cli(["seed"]) == 0
     assert "Added 36 sample songs" in capsys.readouterr().out
     assert cli(["seed"]) == 0
@@ -173,7 +210,7 @@ def test_s3_storage_keeps_files_private_and_serves_expiring_links(app, settings,
 
     # The whole app works with S3: upload, attach, and open through a redirect.
     s3_app = create_app(s3_settings)
-    client = signed_in(s3_app, "s3admin@choir.test", role="admin")
+    client = signed_in(s3_app, "s3admin", role="admin")
     category = client.post("/api/categories", json={"name": "Thử", "code": "TS", "binderCount": 1}).json()
     song = client.post(
         "/api/songs", json={"categoryId": category["id"], "binderNumber": 1, "pageNumber": 1, "title": "S3"}

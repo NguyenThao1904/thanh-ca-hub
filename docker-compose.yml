@@ -1,7 +1,7 @@
 # Run Thánh Ca Hub on one server (a small VPS, a NAS, a computer at the parish):
 #
 #   docker compose up -d --build
-#   docker compose exec app thanhca create-admin --email you@example.org --name "Your Name"
+#   docker compose exec app thanhca create-admin --username yourname --name "Your Name"
 #
 # Then open http://<server>:8000. The database and uploaded files live in the
 # "data" volume; back them up with:

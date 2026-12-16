@@ -50,6 +50,7 @@ const FIELD_KEYS: Record<string, MessageKey> = {
   binder_count: "activity.field.binder_count",
   role: "activity.field.role",
   display_name: "activity.field.display_name",
+  username: "activity.field.username",
 };
 
 function actionText(entry: AuditEntry, t: Translate) {

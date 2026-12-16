@@ -8,7 +8,7 @@ from fastapi import APIRouter, Request, Response
 
 from ..deps import CurrentUser, DbSession, OptionalUser, SettingsDep
 from ..errors import AppError
-from ..schemas import AppConfig, ChangePasswordInput, DisplayNameInput, LoginInput, SessionOut, UserOut
+from ..schemas import AppConfig, ChangePasswordInput, DisplayNameInput, LoginInput, SessionOut, UserOut, username_key
 from ..security import SESSION_COOKIE
 from ..services import users
 
@@ -34,7 +34,9 @@ def _set_cookie(response: Response, request: Request, settings: SettingsDep, tok
 
 
 def _user_out(user) -> UserOut:
-    return UserOut(id=user.id, email=user.email, display_name=user.display_name, role=user.role, is_admin=user.is_admin)
+    return UserOut(
+        id=user.id, username=user.username, display_name=user.display_name, role=user.role, is_admin=user.is_admin
+    )
 
 
 @router.get("/session", response_model=SessionOut)
@@ -56,17 +58,17 @@ def session(request: Request, response: Response, settings: SettingsDep, user: O
 def login(body: LoginInput, request: Request, response: Response, db: DbSession, settings: SettingsDep) -> UserOut:
     limiter = request.app.state.login_limiter
     address = request.client.host if request.client else "unknown"
-    email = body.email.strip().lower()
-    if not limiter.allowed(address, email):
+    username = username_key(body.username)
+    if not limiter.allowed(address, username):
         raise AppError(429, "login.tooManyAttempts")
-    if not email or not body.password:
+    if not username or not body.password:
         raise AppError(401, "login.invalid")
 
-    user = users.authenticate(db, email, body.password)
+    user = users.authenticate(db, username, body.password)
     if user is None:
-        limiter.failed(address, email)
+        limiter.failed(address, username)
         raise AppError(401, "login.invalid")
-    limiter.succeeded(address, email)
+    limiter.succeeded(address, username)
     if not user.is_active:
         raise AppError(403, "login.inactive")
 

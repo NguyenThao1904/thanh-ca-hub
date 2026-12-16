@@ -147,7 +147,7 @@ def test_replace_and_remove_the_pdf(app, admin, song):
 
 
 def test_an_upload_can_be_attached_only_once_and_only_by_its_admin(app, admin, song):
-    second_admin = signed_in(app, "second@choir.test", role="admin")
+    second_admin = signed_in(app, "second", role="admin")
     other_admin_upload = uploaded(second_admin, JPEG, "x.jpg", "image")
     response = admin.put(f"/api/songs/{song}/files", json={"images": [{"uploadId": other_admin_upload}]})
     assert response.status_code == 422

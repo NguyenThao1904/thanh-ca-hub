@@ -7,7 +7,7 @@ export type Role = "admin" | "member";
 
 export type SessionUser = {
   id: number;
-  email: string;
+  username: string;
   displayName: string;
   role: Role;
   isAdmin: boolean;
@@ -142,7 +142,7 @@ export type LibraryStats = {
 
 export type ManagedUser = {
   id: number;
-  email: string;
+  username: string;
   displayName: string;
   role: Role;
   isActive: boolean;

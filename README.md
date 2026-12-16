@@ -35,7 +35,7 @@ You need:
 ```bash
 cd backend
 uv sync                                   # installs Python packages into backend/.venv
-uv run thanhca create-admin --email you@example.org --name "Your Name"   # asks for a password
+uv run thanhca create-admin --username yourname --name "Your Name"   # asks for a password
 uv run thanhca seed                       # optional: 36 fictional sample songs to try things
 uv run uvicorn thanhca.main:app --reload --port 8000
 ```
@@ -94,7 +94,7 @@ cd backend
 python -m venv .venv
 .venv\Scripts\activate          # Windows; on macOS/Linux: source .venv/bin/activate
 pip install -e .
-thanhca create-admin --email you@example.org --name "Your Name"
+thanhca create-admin --username yourname --name "Your Name"
 uvicorn thanhca.main:app --reload --port 8000
 ```
 
@@ -135,9 +135,10 @@ variables (on a hosting platform).
 - **Admins**: *Add song* opens the form with the next free page in the chosen binder. The location
   preview says whether it is free. Add a PDF and/or photos of the pages (large photos are reduced
   automatically).
-- **Users**: admins create accounts on the *Users* page and share the generated password. There is no
-  public sign-up and no email; forgotten passwords are reset by an admin.
-- Lost the only admin password? On the server: `uv run thanhca create-admin --email <that email>`
+- **Users**: people sign in with a username and password. Admins create accounts on the *Users*
+  page and share the username and the generated password. There is no public sign-up and no email;
+  forgotten passwords are reset by an admin.
+- Lost the only admin password? On the server: `uv run thanhca create-admin --username <that username>`
   sets a new one.
 
 ---
@@ -151,7 +152,7 @@ Any VPS (Hetzner, DigitalOcean, Google Compute Engine e2-micro), a NAS or a comp
 ```bash
 git clone <this repository> thanh-ca-hub && cd thanh-ca-hub
 docker compose up -d --build
-docker compose exec app thanhca create-admin --email you@example.org --name "Your Name"
+docker compose exec app thanhca create-admin --username yourname --name "Your Name"
 ```
 
 The app runs on port 8000. The database and files are kept in the Docker volume `data`.
@@ -207,7 +208,7 @@ PostgreSQL on Neon and the files to an S3-compatible bucket. All three have free
    Neon database must be empty; if the copy fails, nothing is kept and you can run it again. The copy
    uses the code in your folder, so deploy that same version: commit and push it first.
    To start from an empty library instead, create the first admin:
-   `DATABASE_URL="postgresql://..." uv run thanhca create-admin --email you@example.org`.
+   `DATABASE_URL="postgresql://..." uv run thanhca create-admin --username yourname`.
 4. **Render**: *New → Blueprint*, then connect the GitHub repository. Render reads
    [render.yaml](render.yaml) (Docker, free plan, Singapore) and asks for the values from
    `.env.render` (change them later in the service's *Environment* tab). The site is at

@@ -92,11 +92,17 @@ GENERATION_STATUSES = ("succeeded", "failed")
 
 class User(Base):
     __tablename__ = "users"
-    __table_args__ = (CheckConstraint("role in ('admin', 'member')", name="role"), {"sqlite_autoincrement": True})
+    __table_args__ = (
+        CheckConstraint("role in ('admin', 'member')", name="role"),
+        # The column was "email" until migration 0006, and SQLite cannot rename a constraint.
+        UniqueConstraint("username", name="uq_users_email"),
+        {"sqlite_autoincrement": True},
+    )
 
     id: Mapped[int] = mapped_column(BigId, primary_key=True)
-    # Stored lower-case; used to sign in. Only admins see other people's email addresses.
-    email: Mapped[str] = mapped_column(String(254), unique=True)
+    # Used to sign in: lower-case, accent-free (schemas.clean_username). Only admins see other
+    # people's usernames.
+    username: Mapped[str] = mapped_column(String(254))
     password_hash: Mapped[str] = mapped_column(String(255))
     display_name: Mapped[str] = mapped_column(String(100))
     role: Mapped[str] = mapped_column(String(10), default="member")

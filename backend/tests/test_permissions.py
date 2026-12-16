@@ -52,7 +52,7 @@ def test_members_cannot_change_anything(app, member, sample_songs):
         member.delete(f"/api/categories/{category}"),
         member.post(f"/api/categories/{category}/move", json={"direction": 1}),
         member.post(
-            "/api/users", json={"displayName": "X", "email": "x@x.test", "role": "admin", "password": "12345678"}
+            "/api/users", json={"displayName": "X", "username": "xavier", "role": "admin", "password": "12345678"}
         ),
         member.put(f"/api/songs/{song}/lyrics", json={"lyrics": {"verses": []}, "presentationSequence": []}),
         member.delete(f"/api/songs/{song}/lyrics"),

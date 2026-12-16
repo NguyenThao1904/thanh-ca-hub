@@ -14,7 +14,7 @@ from sqlalchemy.orm import Session
 from .. import audit
 from ..errors import AppError, not_found
 from ..models import User, UserSession, utcnow
-from ..schemas import ManagedUser, NewUserInput, UpdateUserInput
+from ..schemas import ManagedUser, NewUserInput, UpdateUserInput, username_key
 from ..security import hash_password, needs_rehash, new_session_token, token_hash, verify_password
 
 
@@ -35,8 +35,8 @@ def start_session(db: Session, user: User, *, days: int, user_agent: str | None)
     return token, session
 
 
-def authenticate(db: Session, email: str, password: str) -> User | None:
-    user = db.scalar(select(User).where(User.email == email.strip().lower()))
+def authenticate(db: Session, username: str, password: str) -> User | None:
+    user = db.scalar(select(User).where(User.username == username_key(username)))
     if not verify_password(user.password_hash if user else None, password):
         return None
     assert user is not None
@@ -83,7 +83,7 @@ def list_users(db: Session) -> list[ManagedUser]:
 
 
 def _label(user: User) -> str:
-    return f"{user.display_name} ({user.email})"
+    return f"{user.display_name} ({user.username})"
 
 
 def _target(db: Session, user_id: int) -> User:
@@ -105,11 +105,15 @@ def _guard_last_admin(db: Session, target: User) -> None:
         raise AppError(409, "errors.lastAdmin")
 
 
+def _username_taken() -> AppError:
+    return AppError(409, "errors.usernameExists", field_errors={"username": "errors.usernameExists"})
+
+
 def create_user(db: Session, actor: User | None, values: NewUserInput) -> ManagedUser:
-    if db.scalar(select(User.id).where(User.email == values.email)) is not None:
-        raise AppError(409, "errors.emailExists", field_errors={"email": "errors.emailExists"})
+    if db.scalar(select(User.id).where(User.username == values.username)) is not None:
+        raise _username_taken()
     user = User(
-        email=values.email,
+        username=values.username,
         password_hash=hash_password(values.password),
         display_name=values.display_name,
         role=values.role,
@@ -120,7 +124,7 @@ def create_user(db: Session, actor: User | None, values: NewUserInput) -> Manage
         db.flush()
     except IntegrityError as error:
         db.rollback()
-        raise AppError(409, "errors.emailExists", field_errors={"email": "errors.emailExists"}) from error
+        raise _username_taken() from error
     audit.record(db, actor, "user.created", "user", user.id, summary=_label(user), details={"role": user.role})
     db.commit()
     return _managed(user)
@@ -132,9 +136,19 @@ def update_user(db: Session, actor: User, user_id: int, values: UpdateUserInput)
         if user.id == actor.id:
             raise AppError(409, "errors.notYourself")
         _guard_last_admin(db, user)
-    before = {"display_name": user.display_name, "role": user.role}
-    user.display_name, user.role = values.display_name, values.role
-    changed = audit.changes(before, {"display_name": user.display_name, "role": user.role})
+    if values.username != user.username and (
+        db.scalar(select(User.id).where(User.username == values.username, User.id != user.id)) is not None
+    ):
+        raise _username_taken()
+    fields = ("display_name", "username", "role")
+    before = {field: getattr(user, field) for field in fields}
+    user.display_name, user.username, user.role = values.display_name, values.username, values.role
+    try:
+        db.flush()
+    except IntegrityError as error:
+        db.rollback()
+        raise _username_taken() from error
+    changed = audit.changes(before, {field: getattr(user, field) for field in fields})
     if changed:
         audit.record(db, actor, "user.updated", "user", user.id, summary=_label(user), details={"changes": changed})
     db.commit()
@@ -178,18 +192,18 @@ def delete_user(db: Session, actor: User, user_id: int) -> None:
     db.commit()
 
 
-def ensure_admin(db: Session, email: str, password: str | None, display_name: str | None) -> tuple[User, bool]:
-    """Creates an active admin, or promotes and re-activates an existing account. Used by the CLI."""
-    email = email.strip().lower()
-    user = db.scalar(select(User).where(User.email == email))
+def ensure_admin(db: Session, username: str, password: str | None, display_name: str | None) -> tuple[User, bool]:
+    """Creates an active admin, or promotes and re-activates an existing account. Used by the CLI.
+    The username must already be valid (schemas.clean_username)."""
+    user = db.scalar(select(User).where(User.username == username))
     created = user is None
     if user is None:
         if not password:
             raise ValueError("A password is needed to create a new account.")
         user = User(
-            email=email,
+            username=username,
             password_hash=hash_password(password),
-            display_name=display_name or email.split("@")[0],
+            display_name=display_name or username,
             role="admin",
             is_active=True,
         )

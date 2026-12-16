@@ -44,7 +44,7 @@ export function DisplayNameForm({ initialName }: { initialName: string }) {
   );
 }
 
-export function PasswordForm({ email }: { email: string }) {
+export function PasswordForm({ username }: { username: string }) {
   const { t } = useI18n();
   const [values, setValues] = useState({ currentPassword: "", newPassword: "", confirmPassword: "" });
   const [errors, setErrors] = useState<Record<string, string>>({});
@@ -79,7 +79,7 @@ export function PasswordForm({ email }: { email: string }) {
   return (
     <form onSubmit={submit} noValidate className="max-w-md space-y-4">
       {/* Lets password managers attach the new password to the right account. */}
-      <input type="email" name="username" value={email} autoComplete="username" readOnly hidden />
+      <input type="text" name="username" value={username} autoComplete="username" readOnly hidden />
       {formError ? <FormAlert>{t(formError.message, formError.params)}</FormAlert> : null}
       <Field id="settings-current-password" label={t("settings.currentPassword")} error={errors.currentPassword}>
         {(control) => (

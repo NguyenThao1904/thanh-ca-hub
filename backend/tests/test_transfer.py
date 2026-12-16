@@ -104,7 +104,7 @@ def test_copy_keeps_ids_files_and_the_next_id(app, settings, admin, sample_songs
         session.delete(last)
         session.commit()
         songs = session.scalars(select(Song.id).order_by(Song.id)).all()
-        users = session.scalars(select(User.email).order_by(User.id)).all()
+        users = session.scalars(select(User.username).order_by(User.id)).all()
         files = session.scalars(select(Attachment.storage_key).order_by(Attachment.id)).all()
 
     target = local_place(tmp_path / "copy")
@@ -118,7 +118,7 @@ def test_copy_keeps_ids_files_and_the_next_id(app, settings, admin, sample_songs
     copy = Database(target.sqlalchemy_url)
     with copy.session() as session:
         assert session.scalars(select(Song.id).order_by(Song.id)).all() == songs
-        assert session.scalars(select(User.email).order_by(User.id)).all() == users
+        assert session.scalars(select(User.username).order_by(User.id)).all() == users
         assert [file.storage_key for file in session.get(Song, song).attachments] == files
         # People sign in again on the copy.
         assert session.scalar(select(func.count()).select_from(UserSession)) == 0

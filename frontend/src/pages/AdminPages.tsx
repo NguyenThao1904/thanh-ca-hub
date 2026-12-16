@@ -105,8 +105,8 @@ export function SettingsPage() {
           <div className="space-y-5 p-5">
             <dl className="grid gap-3 text-[15px] sm:grid-cols-2">
               <div>
-                <dt className="text-sm font-medium text-stone-500">{t("settings.email")}</dt>
-                <dd className="mt-0.5 break-all text-stone-900">{user.email}</dd>
+                <dt className="text-sm font-medium text-stone-500">{t("settings.username")}</dt>
+                <dd className="mt-0.5 break-all text-stone-900">{user.username}</dd>
               </div>
               <div>
                 <dt className="text-sm font-medium text-stone-500">{t("settings.role")}</dt>
@@ -127,7 +127,7 @@ export function SettingsPage() {
         <Card>
           <CardHeader title={t("settings.password")} />
           <div className="p-5">
-            <PasswordForm email={user.email} />
+            <PasswordForm username={user.username} />
           </div>
         </Card>
       </div>

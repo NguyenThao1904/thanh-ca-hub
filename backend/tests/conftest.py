@@ -107,12 +107,12 @@ def db(app) -> Iterator[Session]:
 
 @pytest.fixture
 def admin(app) -> TestClient:
-    return signed_in(app, "admin@choir.test", role="admin", name="Anna Admin")
+    return signed_in(app, "admin", role="admin", name="Anna Admin")
 
 
 @pytest.fixture
 def member(app) -> TestClient:
-    return signed_in(app, "member@choir.test", name="Minh Member")
+    return signed_in(app, "member", name="Minh Member")
 
 
 @pytest.fixture

@@ -16,12 +16,12 @@ def new_client(app) -> TestClient:
     return TestClient(app, headers={"X-Requested-With": "thanhca"})
 
 
-def make_user(app, email: str, *, role: str = "member", name: str | None = None, active: bool = True) -> User:
+def make_user(app, username: str, *, role: str = "member", name: str | None = None, active: bool = True) -> User:
     with app.state.db.session() as session:
         created = create_user(
             session,
             None,
-            NewUserInput(display_name=name or email.split("@")[0].title(), email=email, role=role, password=PASSWORD),
+            NewUserInput(display_name=name or username.title(), username=username, role=role, password=PASSWORD),
         )
         user = session.get(User, created.id)
         if not active:
@@ -30,10 +30,10 @@ def make_user(app, email: str, *, role: str = "member", name: str | None = None,
         return user
 
 
-def signed_in(app, email: str, *, role: str = "member", name: str | None = None) -> TestClient:
-    make_user(app, email, role=role, name=name)
+def signed_in(app, username: str, *, role: str = "member", name: str | None = None) -> TestClient:
+    make_user(app, username, role=role, name=name)
     client = new_client(app)
-    response = client.post("/api/auth/login", json={"email": email, "password": PASSWORD})
+    response = client.post("/api/auth/login", json={"username": username, "password": PASSWORD})
     assert response.status_code == 200, response.text
     return client
 

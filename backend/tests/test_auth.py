@@ -12,8 +12,8 @@ from thanhca.security import SESSION_COOKIE
 from helpers import PASSWORD, error_of, make_user, new_client
 
 
-def login(client, email: str, password: str = PASSWORD):
-    return client.post("/api/auth/login", json={"email": email, "password": password})
+def login(client, username: str, password: str = PASSWORD):
+    return client.post("/api/auth/login", json={"username": username, "password": password})
 
 
 def test_session_without_sign_in_returns_the_app_settings(anonymous):
@@ -25,12 +25,13 @@ def test_session_without_sign_in_returns_the_app_settings(anonymous):
 
 
 def test_sign_in_sets_an_http_only_cookie_and_returns_the_user(app, anonymous):
-    make_user(app, "anna@choir.test", role="admin", name="Anna")
-    response = login(anonymous, "  ANNA@choir.test ")
+    make_user(app, "anna", role="admin", name="Anna")
+    # Upper case, accents and spaces around it do not matter.
+    response = login(anonymous, "  ÂNNA ")
     assert response.status_code == 200
     assert response.json() == {
         "id": response.json()["id"],
-        "email": "anna@choir.test",
+        "username": "anna",
         "displayName": "Anna",
         "role": "admin",
         "isAdmin": True,
@@ -40,19 +41,19 @@ def test_sign_in_sets_an_http_only_cookie_and_returns_the_user(app, anonymous):
     assert "HttpOnly" in cookie and "SameSite=lax" in cookie and "Max-Age=2592000" in cookie
 
     session = anonymous.get("/api/session").json()
-    assert session["user"]["email"] == "anna@choir.test"
+    assert session["user"]["username"] == "anna"
     with app.state.db.session() as db:
-        user = db.scalar(select(User).where(User.email == "anna@choir.test"))
+        user = db.scalar(select(User).where(User.username == "anna"))
         assert user.last_sign_in_at is not None
         # Only a hash of the token is stored.
         stored = db.scalar(select(UserSession.token_hash))
         assert stored != anonymous.cookies[SESSION_COOKIE] and len(stored) == 64
 
 
-def test_wrong_password_and_unknown_email_get_the_same_answer(app, anonymous):
-    make_user(app, "anna@choir.test")
-    wrong = login(anonymous, "anna@choir.test", "wrong password")
-    unknown = login(anonymous, "nobody@choir.test")
+def test_wrong_password_and_unknown_username_get_the_same_answer(app, anonymous):
+    make_user(app, "anna")
+    wrong = login(anonymous, "anna", "wrong password")
+    unknown = login(anonymous, "nobody")
     empty = login(anonymous, "", "")
     for response in (wrong, unknown, empty):
         assert response.status_code == 401
@@ -61,17 +62,17 @@ def test_wrong_password_and_unknown_email_get_the_same_answer(app, anonymous):
 
 
 def test_inactive_accounts_cannot_sign_in(app, anonymous):
-    make_user(app, "old@choir.test", active=False)
-    response = login(anonymous, "old@choir.test")
+    make_user(app, "old", active=False)
+    response = login(anonymous, "old")
     assert response.status_code == 403
     assert error_of(response) == {"message": "login.inactive"}
 
 
 def test_too_many_failed_attempts_are_slowed_down(app, anonymous):
-    make_user(app, "anna@choir.test")
+    make_user(app, "anna")
     for _ in range(10):
-        assert login(anonymous, "anna@choir.test", "guess").status_code == 401
-    blocked = login(anonymous, "anna@choir.test")
+        assert login(anonymous, "anna", "guess").status_code == 401
+    blocked = login(anonymous, "anna")
     assert blocked.status_code == 429
     assert error_of(blocked) == {"message": "login.tooManyAttempts"}
 
@@ -110,7 +111,7 @@ def test_change_display_name(member):
 
 def test_change_password_checks_the_current_one_and_signs_out_other_devices(app, member):
     phone = new_client(app)
-    assert login(phone, "member@choir.test").status_code == 200
+    assert login(phone, "member").status_code == 200
 
     wrong = member.post(
         "/api/me/password",
@@ -136,4 +137,4 @@ def test_change_password_checks_the_current_one_and_signs_out_other_devices(app,
     assert ok.status_code == 204
     assert member.get("/api/stats").status_code == 200
     assert phone.get("/api/stats").status_code == 401
-    assert login(new_client(app), "member@choir.test", "a new password").status_code == 200
+    assert login(new_client(app), "member", "a new password").status_code == 200

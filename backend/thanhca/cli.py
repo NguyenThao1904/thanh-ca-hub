@@ -35,14 +35,18 @@ def migrate(settings: Settings, _args: argparse.Namespace) -> int:
 def create_admin(settings: Settings, args: argparse.Namespace) -> int:
     from pydantic_core import PydanticCustomError
 
-    from .schemas import clean_email
+    from .schemas import USERNAME_MAX, USERNAME_MIN, clean_username
     from .services.users import ensure_admin
     from .text import clean_line
 
     try:
-        email = clean_email(args.email)
+        username = clean_username(args.username)
     except PydanticCustomError:
-        print(f"Not a valid email address: {args.email!r}. Example: --email anna@example.org", file=sys.stderr)
+        print(
+            f"Not a valid username: {args.username!r}. Use {USERNAME_MIN} to {USERNAME_MAX} letters (a-z), digits, "
+            "dots, hyphens or underscores. Example: --username anna",
+            file=sys.stderr,
+        )
         return 1
     name = clean_line(args.name or "")[:100] or None
 
@@ -58,12 +62,12 @@ def create_admin(settings: Settings, args: argparse.Namespace) -> int:
     run_migrations(database.engine)
     with database.session() as session:
         try:
-            user, created = ensure_admin(session, email, password, name)
+            user, created = ensure_admin(session, username, password, name)
         except ValueError as error:
             print(error, file=sys.stderr)
             return 1
         action = "Created" if created else "Updated"
-        print(f"{action} admin account {user.email} ({user.display_name}). You can now sign in.")
+        print(f"{action} admin account {user.username} ({user.display_name}). You can now sign in.")
     return 0
 
 
@@ -222,7 +226,7 @@ def main(argv: list[str] | None = None) -> int:
     commands.add_parser("migrate", help="create or update the database tables").set_defaults(run=migrate)
 
     admin = commands.add_parser("create-admin", help="create an admin account (or promote an existing one)")
-    admin.add_argument("--email", required=True)
+    admin.add_argument("--username", required=True, help="used to sign in, e.g. 'anna'")
     admin.add_argument("--password", help="at least 8 characters; asked for if omitted")
     admin.add_argument("--name", help="display name, e.g. 'Anna Nguyễn'")
     admin.set_defaults(run=create_admin)

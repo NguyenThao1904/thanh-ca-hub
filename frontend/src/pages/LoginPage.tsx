@@ -51,7 +51,7 @@ function LoginForm({ next, initialError }: { next: string; initialError: Message
   const { t } = useI18n();
   const navigate = useNavigate();
   const queryClient = useQueryClient();
-  const [email, setEmail] = useState("");
+  const [username, setUsername] = useState("");
   const [password, setPassword] = useState("");
   const [error, setError] = useState<MessageKey | null>(initialError);
   const [pending, setPending] = useState(false);
@@ -61,7 +61,7 @@ function LoginForm({ next, initialError }: { next: string; initialError: Message
     setPending(true);
     setError(null);
     try {
-      const user = await api<SessionUser>("/auth/login", { method: "POST", body: { email, password } });
+      const user = await api<SessionUser>("/auth/login", { method: "POST", body: { username, password } });
       // Data of a previous account must never show up for this one.
       queryClient.removeQueries({ predicate: (item) => item.queryKey[0] !== "session" });
       queryClient.setQueryData<SessionData>(keys.session, (session) => (session ? { ...session, user, expired: false } : session));
@@ -76,18 +76,18 @@ function LoginForm({ next, initialError }: { next: string; initialError: Message
     <form onSubmit={submit} className="space-y-5" noValidate>
       {error ? <FormAlert>{t(error)}</FormAlert> : null}
 
-      <Field id="email" label={t("login.email")}>
+      <Field id="username" label={t("login.username")}>
         {(control) => (
           <Input
             {...control}
-            name="email"
-            type="email"
+            name="username"
+            type="text"
             autoComplete="username"
-            inputMode="email"
             autoCapitalize="none"
+            autoCorrect="off"
             spellCheck={false}
-            value={email}
-            onChange={(event) => setEmail(event.target.value)}
+            value={username}
+            onChange={(event) => setUsername(event.target.value)}
             required
             autoFocus
           />

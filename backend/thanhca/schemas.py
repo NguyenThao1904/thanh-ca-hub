@@ -16,7 +16,7 @@ from pydantic_core import PydanticCustomError
 
 from .models import MAX_BINDERS, MAX_HIEP_LE_SONGS, MAX_PAGE, MAX_SONG_NUMBER
 from .security import PASSWORD_MAX, PASSWORD_MIN
-from .text import clean_line, clean_lyrics, clean_text, nfc
+from .text import clean_line, clean_lyrics, clean_text, fold, nfc
 
 MAX_IMAGES_PER_SONG = 40
 SORT_OPTIONS = (
@@ -106,16 +106,23 @@ def _password(value: Any) -> str:
     return value
 
 
-_EMAIL = re.compile(r"[^@\s]+@[^@\s]+\.[^@\s]+")
+USERNAME_MIN = 3
+USERNAME_MAX = 50
+_USERNAME = re.compile(rf"[a-z0-9._-]{{{USERNAME_MIN},{USERNAME_MAX}}}")
 
 
-def clean_email(value: Any) -> str:
-    """Lower-case, trimmed email address; raises errors.emailInvalid for anything else."""
+def username_key(value: str) -> str:
+    """How a username is stored and looked up: trimmed, lower-case, accents removed ("Thảo" -> "thao")."""
+    return fold(value.strip())
+
+
+def clean_username(value: Any) -> str:
+    """A valid username (see username_key); raises errors.usernameInvalid for anything else."""
     if not isinstance(value, str):
-        raise _error("errors.emailInvalid")
-    value = nfc(value).strip().lower()
-    if len(value) > 254 or not _EMAIL.fullmatch(value):
-        raise _error("errors.emailInvalid")
+        raise _error("errors.usernameInvalid")
+    value = username_key(value)
+    if not _USERNAME.fullmatch(value):
+        raise _error("errors.usernameInvalid")
     return value
 
 
@@ -140,19 +147,20 @@ def _category_code(value: Any) -> str:
 
 Password = Annotated[str, BeforeValidator(_password)]
 DisplayName = Annotated[str, _line(100, "errors.required")]
+Username = Annotated[str, BeforeValidator(clean_username)]
 
 
 # --- Sessions ------------------------------------------------------------------
 
 
 class LoginInput(ApiModel):
-    email: str = ""
+    username: str = ""
     password: str = ""
 
 
 class UserOut(ApiModel):
     id: int
-    email: str
+    username: str
     display_name: str
     role: str
     is_admin: bool
@@ -668,7 +676,7 @@ class LibraryStats(ApiModel):
 
 class ManagedUser(ApiModel):
     id: int
-    email: str
+    username: str
     display_name: str
     role: str
     is_active: bool
@@ -678,13 +686,14 @@ class ManagedUser(ApiModel):
 
 class NewUserInput(InputModel):
     display_name: DisplayName = None
-    email: Annotated[str, BeforeValidator(clean_email)] = None
+    username: Username = None
     role: Annotated[str, BeforeValidator(_role)] = "member"
     password: Password = None
 
 
 class UpdateUserInput(InputModel):
     display_name: DisplayName = None
+    username: Username = None
     role: Annotated[str, BeforeValidator(_role)] = None
 
 
