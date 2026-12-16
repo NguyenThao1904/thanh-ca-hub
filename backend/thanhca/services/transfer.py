@@ -25,11 +25,19 @@ from sqlalchemy import Connection, Table, delete, func, insert, make_url, select
 from ..config import Settings
 from ..db import Database, alembic_config, run_migrations
 from ..files import PPTX_MIME_TYPE
-from ..models import Attachment, AuditLog, Base, PresentationGeneration, Song, User, WeeklyPresentation
+from ..models import AuditLog, Base, Song, User, WeeklyPresentation
 from ..storage import create_storage
 
 BATCH_ROWS = 500
 SKIPPED_TABLES = {"sessions"}
+# Content type of a stored file, from its extension (for tables without a mime_type column).
+CONTENT_TYPES = {
+    "jpg": "image/jpeg",
+    "png": "image/png",
+    "webp": "image/webp",
+    "pdf": "application/pdf",
+    "pptx": PPTX_MIME_TYPE,
+}
 
 
 class TransferError(Exception):
@@ -167,12 +175,23 @@ def _check_empty(connection: Connection) -> None:
 
 
 def _stored_files(connection: Connection) -> list[tuple[str, str]]:
-    """Every file the database refers to, with its content type."""
-    attachments = connection.execute(select(Attachment.storage_key, Attachment.mime_type)).all()
-    decks = connection.scalars(
-        select(PresentationGeneration.storage_key).where(PresentationGeneration.storage_key.is_not(None))
-    ).all()
-    return [(key, mime_type) for key, mime_type in attachments] + [(key, PPTX_MIME_TYPE) for key in decks if key]
+    """Every file the database refers to, with its content type: the storage_key of every table
+    that has one (song files, generated decks, slide pictures, and any added later)."""
+    files: list[tuple[str, str]] = []
+    for table in Base.metadata.sorted_tables:
+        key_column = table.c.get("storage_key")
+        if key_column is None:
+            continue
+        type_column = table.c.get("mime_type")
+        columns = [key_column] if type_column is None else [key_column, type_column]
+        for row in connection.execute(select(*columns).where(key_column.is_not(None)).order_by(key_column)):
+            key = row[0]
+            if type_column is not None and row[1]:
+                content_type = row[1]
+            else:
+                content_type = CONTENT_TYPES.get(key.rsplit(".", 1)[-1].lower(), "application/octet-stream")
+            files.append((key, content_type))
+    return files
 
 
 def _copy_rows(reader: Connection, writer: Connection, table: Table) -> int:

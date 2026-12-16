@@ -492,7 +492,7 @@ export const en = {
   "presentations.moveSongUp": "Move {name} up",
   "presentations.moveSongDown": "Move {name} down",
   "presentations.removeSong": "Remove {name} from the list",
-  "presentations.deck": "PowerPoint file",
+  "presentations.deck": "File to create",
   "presentations.deckType": "For",
   "presentations.typeHelp.THU_NAM": "First slide with the week's title",
   "presentations.typeHelp.CN": "Empty first slide",

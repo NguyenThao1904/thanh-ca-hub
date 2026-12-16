@@ -494,7 +494,7 @@ export const vi: Messages = {
   "presentations.moveSongUp": "Đưa {name} lên",
   "presentations.moveSongDown": "Đưa {name} xuống",
   "presentations.removeSong": "Bỏ {name} khỏi danh sách",
-  "presentations.deck": "Tệp PowerPoint",
+  "presentations.deck": "Tệp sẽ tạo",
   "presentations.deckType": "Tạo cho",
   "presentations.typeHelp.THU_NAM": "Slide đầu có tiêu đề tuần",
   "presentations.typeHelp.CN": "Slide đầu để trống",

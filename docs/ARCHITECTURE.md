@@ -22,7 +22,7 @@ folder structure, security and MVP scope.
 | Files | Private: a folder on the server, or any S3-compatible bucket. Every file goes through a permission check. |
 | Auth | Email + password, admin-created accounts, server-side sessions in an HttpOnly cookie. No email server needed. |
 | UI language | Vietnamese by default with an English switch (all copy from the spec is used verbatim in English) |
-| Weekly PowerPoint | Lyrics imported **once** from the old one-song decks (reviewed by an admin) into the database; THỨ NĂM.pptx and CN.pptx generated from it with python-pptx. Design: [PRESENTATIONS.md](PRESENTATIONS.md) |
+| Weekly PowerPoint | Lyrics imported **once** from the old one-song decks (reviewed by an admin) into the database; THỨ 5.pptx or CN.pptx generated from it with python-pptx (one form, the day chosen, an optional first-slide picture). Design: [PRESENTATIONS.md](PRESENTATIONS.md) |
 
 ---
 
@@ -306,10 +306,11 @@ change is never saved without its entry (and vice versa).
 
 ### Weekly PowerPoint
 `weekly_presentations` (a week's input: a song id per section, Đáp ca and Alleluia text),
-`weekly_presentation_songs` (the songs after the first one of a section: several Hiệp lễ songs) and
-`presentation_generations` (every generated file, with its template version and an input snapshot)
-are described in [PRESENTATIONS.md](PRESENTATIONS.md) §2 (migrations `0002_presentations`,
-`0003_more_section_songs`).
+`weekly_presentation_songs` (the songs after the first one of a section: several Hiệp lễ songs),
+`presentation_generations` (every generated file, with its template version, an input snapshot and
+its first-slide picture) and `presentation_images` (pictures uploaded for the first slide) are
+described in [PRESENTATIONS.md](PRESENTATIONS.md) §2 (migrations `0002_presentations`,
+`0003_more_section_songs`, `0004_cover_images`).
 
 ---
 
@@ -494,7 +495,7 @@ thanh-ca-hub/
 - Vietnamese + English UI, responsive design, loading/empty/error states, home-screen install
 - Migrations, sample data (36 songs), admin bootstrap, backups, tests, setup and deploy guide
 - Weekly PowerPoint: presentation lyrics per song (one-time import from old .pptx with review,
-  editor), THỨ NĂM.pptx and CN.pptx generated from a weekly form, history (see PRESENTATIONS.md)
+  editor), THỨ 5.pptx or CN.pptx generated from a weekly form, history (see PRESENTATIONS.md)
 
 ### Future features (designed for, not built)
 | Feature | How the current design supports it |

@@ -1,17 +1,19 @@
 # Weekly PowerPoint decks: analysis and design
 
-The choir projects two decks every week: **THỨ NĂM.pptx** (Thursday Mass) and **CN.pptx**
+The choir projects two decks every week: **THỨ 5.pptx** (Thursday Mass) and **CN.pptx**
 (Sunday Mass). Until now they were assembled by hand by copying slides out of one old PowerPoint
-file per song. This feature moves the lyrics into the database once, and then builds both decks
-from a short weekly form.
+file per song. This feature moves the lyrics into the database once, and then builds either deck
+from a short weekly form. The two decks are the same except their first slide.
 
 ```
 Old one-song .pptx ──(once per song: import, review, confirm)──► lyrics in the database
                                                                        │
 Weekly form (4 songs + Đáp ca + Alleluia) ──────────────────────────────┤
                                                                        ▼
+                       + Thứ Năm or Chúa Nhật, file name, optional first-slide picture
+                                                                       ▼
                                              one shared rendering engine
-                                               ├─ template "Thứ 5" ──► THỨ NĂM.pptx
+                                               ├─ template "Thứ 5" ──► THỨ 5.pptx (or the name typed)
                                                └─ template "CN"    ──► CN.pptx
 ```
 
@@ -52,9 +54,10 @@ thanhca/routers/presentations.py   HTTP endpoints (admin only)
 ```
 
 Generation is synchronous: a deck of ~40 slides is built in well under a second, so a request
-returns the finished files. "Tạo cả 2" loads the songs from the database once and renders the
-same `WeeklyContent` with both templates. Each template is rendered and stored independently, so
-one failing does not lose the other.
+returns the finished file. Each click on **Tạo PowerPoint** builds one deck: the day chosen in the
+form (Thứ Năm or Chúa Nhật), under the file name shown there, with the first-slide picture if one
+was uploaded. Making the other day's deck for the same week is a second click; the input is not
+saved again when it has not changed.
 
 No AI is used anywhere in weekly generation; legacy import uses deterministic rules only.
 
@@ -102,18 +105,33 @@ this table.
 |---|---|---|
 | `id` | bigint PK | |
 | `presentation_id` | FK → weekly_presentations, `ON DELETE CASCADE` | |
-| `batch` | char(32) | shared by the files of one click, so "Tạo cả 2" shows as one entry |
+| `batch` | char(32) | one per click (files made before one deck per click may share one: "Tạo cả 2") |
 | `presentation_type` | `THU_NAM` \| `CN` | check constraint |
-| `template_version` | varchar(40) | `THU_NAM_v1`, `CN_v1` |
+| `template_version` | varchar(40) | `THU_NAM_v2`, `CN_v2` (v1: before the shared template) |
 | `revision` | int | the input revision it was built from |
 | `status` | `succeeded` \| `failed` | check constraint |
-| `file_name` | varchar(255) | `THỨ NĂM.pptx` or `CN.pptx` |
+| `file_name` | varchar(255) | `THỨ 5.pptx`, `CN.pptx`, or the name typed in the form |
+| `cover_image_id` | FK → presentation_images, `ON DELETE SET NULL`, nullable | the first slide's background picture |
 | `storage_key` | varchar(100), unique, nullable | `presentations/<random>.pptx`; null when failed |
 | `size_bytes`, `slide_count` | int, nullable | |
 | `warnings` | JSON list | e.g. a slide that had to be split |
 | `error_message` | varchar(200), nullable | translation key of the failure |
 | `inputs` | JSON | snapshot of the input used (song ids, titles, locations, texts), so history stays readable after edits; each section's songs are a list in the order sung (files made before several Hiệp lễ songs have one object per section) |
 | `created_at`, `created_by` | | |
+
+**`presentation_images`** (migration `0004_cover_images`): pictures uploaded for the first slide.
+
+| Column | Type | Notes |
+|---|---|---|
+| `id` | int PK | |
+| `storage_key` | varchar(100), unique | `presentation-images/<32 hex>.jpg` in the file storage |
+| `file_name` | varchar(255) | the name of the file uploaded (shown only to admins) |
+| `width`, `height`, `size_bytes` | | of the stored picture |
+| `created_at`, `created_by` | FK → users, `ON DELETE SET NULL` | |
+
+A picture is stored as soon as it is chosen (so the form can show it), and used by the next click.
+Pictures no file refers to are removed after a day by `thanhca cleanup` (the form was left), and
+with the week when it is deleted, unless another week's file uses them.
 
 ## 3. Song lyric data model
 
@@ -238,12 +256,26 @@ Hiệp Lễ    1. [ search song… ]  [↑] [↓] [🗑]
            2. [ search song… ]  [↑] [↓] [🗑]
            [ + Thêm bài hát ]
 Kết Lễ     [ search song… ]
+─────────────────────────────────────────────────────────────
+TỆP POWERPOINT
+Tạo cho        (•) Thứ Năm  · slide đầu có tiêu đề tuần    ( ) Chúa Nhật · slide đầu để trống
+Tên tệp        [ THỨ 5           ].pptx
+Hình slide đầu ┌────────16:9 preview────────┐  [ Chọn hình ] / [ Đổi hình ] [ Bỏ hình ]
+               └────────────────────────────┘
 
-[ Tạo slide thứ 5 ]   [ Tạo slide CN ]   [ Tạo cả 2 ]
+[ Tạo PowerPoint ]
 ```
 
 - Fields are always in liturgical order. Nothing about the week (Tuần, Mùa, Năm, Chúa Nhật) is
-  asked: the cover slide keeps an editable placeholder title with a speaker note.
+  asked: the Thursday cover slide keeps an editable placeholder title with a speaker note.
+- **Tạo cho** chooses the deck. **Tên tệp** is filled in with `THỨ 5` or `CN` and follows the
+  choice until the admin types another name; the server cleans it (characters Windows refuses
+  become `-`, `.pptx` is added, empty means the usual name, 100 characters at most).
+- **Hình slide đầu** (optional): JPG, PNG or WEBP up to 20 MB, uploaded at once. The server turns
+  it upright, crops its middle to 16:9, scales it to 2560 px wide at most and keeps it as JPEG;
+  the preview shows the first slide as it will look (the Thursday title over the picture, or the
+  picture alone for Sunday). The picture stays when the day is changed.
+- A saved week opens with the settings of its last file (day, name, picture).
 - **Song picker**: type a title, location code (`NL-1.03`), composer or first sentence; results
   show title, location, composer and the presentation-data badge. Search uses the existing song
   search, so accents are optional.
@@ -255,15 +287,15 @@ Kết Lễ     [ search song… ]
   chiếu." and, for admins, **[ Nhập dữ liệu PowerPoint ]** and **[ Chỉnh sửa lời trình chiếu ]**
   (open the song's editor in a new tab; coming back refreshes the badge). Generation is blocked
   with a clear field error until it has data.
-- **Exactly three actions.** Each checks that the input is complete, saves it (creating the
-  weekly record the first time, at `/presentations/:id`), then generates. Results appear under the
-  form: per file, slide count, size, warnings, **[ Tải xuống ]**, or the error with
-  **[ Thử lại ]** (regenerates only that file). When both files exist for the current input,
-  **[ Tải cả 2 ]** downloads a ZIP.
+- **One action, Tạo PowerPoint.** It checks that the input is complete, saves it (creating the
+  weekly record the first time, at `/presentations/:id`), then generates the chosen deck. Results
+  appear under the form, the newest file of each day: slide count, size, warnings,
+  **[ Tải xuống ]**, or the error with **[ Thử lại ]** (makes that file again with its own day,
+  name and picture).
 - Changing the input after generating shows a notice, and a file made before the change is marked
   "Tạo từ dữ liệu cũ" once the other one is made again. Leaving the page with input that has not
   been saved asks first.
-- **Lịch sử** below the form: every click (date, who, which decks, the songs, the files to
+- **Lịch sử** below the form: every click (date, who, which deck, the songs, the file to
   download, failed ones marked), 20 per page. **[ Mở ]** loads that week into the form
   (`/presentations/:id`) to regenerate or change it; **[ Tuần mới ]** starts an empty form;
   **[ Xóa ]** deletes a week and its files.
@@ -273,17 +305,17 @@ Kết Lễ     [ search song… ]
 ```
 POST /api/presentations/generate
 {"presentationId": null, "nhapLe": 12, "dapCaTitle": "Tv 144", "dapCaText": "…",
- "alleluiaText": "…", "dangLe": 31, "hiepLe": [40, 52], "ketLe": 7, "types": ["THU_NAM", "CN"]}
+ "alleluiaText": "…", "dangLe": 31, "hiepLe": [40, 52], "ketLe": 7,
+ "presentationType": "CN", "fileName": "CN Giáng Sinh", "coverImageId": 5}
   1. load the songs once; check the input is complete (a song with lyrics in every section and in
-     every Hiệp lễ place, Đáp ca text, Alleluia text) → 422 with field errors, nothing saved.
-     Hiệp lễ is a list in the order sung (a single id is still accepted); a problem with its
-     second song is reported on "hiepLe.1", the third on "hiepLe.2"
+     every Hiệp lễ place, Đáp ca text, Alleluia text) and that the picture still exists → 422 with
+     field errors, nothing saved. Hiệp lễ is a list in the order sung (a single id is still
+     accepted); a problem with its second song is reported on "hiepLe.1", the third on "hiepLe.2"
   2. WeeklyContent: slides resolved from each song's sequence
   3. save the input: a new week when presentationId is null, otherwise revision + 1 if it changed
-  4. for each requested template, independently:
-       render(content, template) → bytes, slide count, warnings
-       store as presentations/<random>.pptx
-       record a generation row (succeeded, or failed with the error)
+  4. render(content, template, cover_image=picture, title=file name) → bytes, slide count, warnings
+     store as presentations/<random>.pptx
+     record a generation row (succeeded, or failed with the error, ready for Thử lại)
   5. commit; return the week with all its files, newest first
 ```
 
@@ -294,7 +326,8 @@ POST /api/presentations/generate
 | `GET /api/presentations/{id}` | a week's input and files |
 | `DELETE /api/presentations/{id}` | a week and its stored files |
 | `GET /api/presentations/{id}/files/{fileId}` | one generated deck |
-| `GET /api/presentations/{id}/download` | `THỨ NĂM + CN.zip`: both decks of the current input |
+| `POST /api/presentation-images` | multipart `file` → the picture prepared and stored for the first slide (201) |
+| `GET /api/presentation-images/{id}` | that picture (the form's preview) |
 | `PUT` / `DELETE /api/songs/{id}/lyrics` | save / remove a song's presentation lyrics |
 | `POST /api/presentation-import` | multipart: `file`, optional `title` or `songId` → the import proposal |
 | `POST /api/presentation-fit` | lyrics (and the song's title) → font size and splitting of each slide |
@@ -306,6 +339,10 @@ The engine (`render.py`), shared by both templates:
   look right; only the Blank layout is kept. Document properties are reset (no personal data).
 - Walks the template's **structure** (`cover, nhap_le, separator, dap_ca, alleluia, …`) and
   creates slides for each item.
+- **Cover**: the template's lines (none for CN) and speaker note (none for CN). A picture chosen
+  in the form becomes the slide's own background (PowerPoint's Format Background → Picture fill,
+  stretched; it is already 16:9), so the text stays editable on top and the picture can be changed
+  in PowerPoint like any background.
 - **Song sections**: the first slide carries the heading `NHẬP LỄ: TRỜI CAO` (yellow, bold, 40 pt,
   shrinking to 28 pt only if needed to stay on one line); every saved slide becomes one slide.
   Several Hiệp lễ songs follow each other, each with its own heading, with the separator picture
@@ -344,20 +381,22 @@ Read programmatically (XML of every slide, master and theme) and rendered throug
 - **Lyrics**: Arial bold, white, 72–80 pt (Đáp ca 88 pt), justified, character spacing −3 pt on
   most slides; choruses bold italic; the label repeated on continuation slides; text boxes nearly
   full width (13.33 − 2 × ~0.2 in) at the top of the slide.
-- **No separator between Đáp ca and Alleluia** (the only difference in structure with CN).
+- **No separator between Đáp ca and Alleluia.**
 - Headings vary between 28 and 40 pt by hand; the template uses 40 pt and shrinks only when a
   long title would need a second line.
+- Since `THU_NAM_v2` the file is called `THỨ 5.pptx` (it was `THỨ NĂM.pptx`).
 
 ## 9. Analysis of the CN reference ("CN 1B MV (15h).pptx")
 
 - Same format and colours. **47 slides**, three masters (slides pasted from older files) with the
   same blue background.
 - **Cover**: a picture made for that Sunday (`CHÚA NHẬT I MÙA VỌNG NĂM B · Các con hãy tỉnh thức`),
-  so it cannot be generated. The template puts an editable title slide in its place, with a
-  speaker note asking to replace it with the week's picture.
-- **A separator between every section, including between Đáp ca and Alleluia.**
-- Headings 36 pt (Nhập lễ, Đáp ca, Dâng lễ), 32 pt (Hiệp lễ), 25 pt (Kết lễ): the template
-  uses 36 pt.
+  so it cannot be generated. Since `CN_v2` the first slide is left empty (no text, no note); the
+  week's picture can be uploaded in the form and becomes its background.
+- The reference also has a separator between Đáp ca and Alleluia and smaller headings (36, 32,
+  25 pt). Since `CN_v2` the choir uses one layout for both days: the CN template is the Thursday
+  template with an empty first slide (`cn.py`: `replace(THU_NAM, …, cover=Cover(lines=(), …))`),
+  so Đáp ca and Alleluia follow each other and headings are 40 pt.
 - On Sunday all verses are sung (Dâng lễ: 1, ĐK, 2, ĐK, 3, ĐK, 4, ĐK, each 2 slides), while the
   Thursday deck used only verse 1 of the same song. The generator follows the stored sequence
   for both; shortening a song for Thursday is done by editing the downloaded file (the
@@ -387,7 +426,7 @@ read by the one engine:
 
 ```python
 PresentationTemplate(
-    id="THU_NAM", version="THU_NAM_v1", file_name="THỨ NĂM.pptx", title="THỨ NĂM",
+    id="THU_NAM", version="THU_NAM_v2", file_name="THỨ 5.pptx", title="THỨ 5",
     structure=(COVER, "nhap_le", SEPARATOR, "dap_ca", "alleluia", SEPARATOR,
                "dang_le", SEPARATOR, "hiep_le", SEPARATOR, "ket_le"),
     background="002060",
@@ -402,8 +441,10 @@ PresentationTemplate(
 )
 ```
 
+- `cn.py` is `THU_NAM` with another id, version, file name and an empty cover, so a change to
+  the Thursday template applies to both days.
 - Changing a colour, size, the section order or where separators go is a one-line change in the
-  template file. A visual change bumps the version (`THU_NAM_v2`); every generated file records
+  template file. A visual change bumps the version (`THU_NAM_v3`); every generated file records
   the version that produced it.
 - The separator picture is `assets/separator.png`; a file with the same name in
   `DATA_DIR/presentation/` replaces it without a code change (the logo changes with the pastoral
@@ -428,6 +469,12 @@ form shows which fields to fix.
 
 **Import**: `.pptx` only (checked by content, not by name), ≤ 40 MB, at least one slide with text.
 
+**File name**: at most 100 characters after cleaning; `\ / : * ? " < > |` become `-`, control
+characters are dropped, a final `.pptx` is ignored, Windows device names (`CON`, `NUL`, …) get `_`.
+
+**First-slide picture**: JPEG, PNG or WEBP decoded by Pillow (checked by content), ≤ 20 MB and
+60 megapixels, at least 16 px after cropping; anything else is refused with "không phải ảnh hợp lệ".
+
 ## 13. Security considerations
 
 - **Admins only** for everything new that changes data or produces official files: importing old
@@ -438,6 +485,10 @@ form shows which fields to fix.
 - **Uploads**: content sniffed (ZIP + `ppt/presentation.xml`), size limit enforced while reading,
   zip-bomb limits, hardened XML parsing, no media decoded, nothing from the file is ever executed or
   stored (the file is discarded after parsing).
+- **First-slide pictures** (admins only): size limit per request, decoded only as JPEG/PNG/WEBP
+  with a pixel limit (decompression bombs), then re-encoded as a new JPEG: metadata (EXIF, GPS)
+  and anything else in the original file is not kept. Stored as private objects
+  (`presentation-images/<32 hex>.jpg`) and shown only through an admin-only endpoint.
 - **Storage**: generated files are private objects under random names (`presentations/<32 hex>.pptx`)
   in the existing storage (local folder or private S3 bucket). Downloads go through a permission
   check; with S3 the browser gets a link that expires in an hour. Storage credentials stay in server
@@ -453,12 +504,15 @@ form shows which fields to fix.
 2. **Lyrics data model**: migration, validation, `PUT/DELETE /api/songs/{id}/lyrics`, lyrics in
    song details, "has lyrics" in the library; tests.
 3. **Weekly input and generation**: weekly records, generation with per-file results and retry,
-   storage, downloads and ZIP, history; tests (including partial failure).
+   storage, downloads, history; tests (including failure and retry).
 4. **Legacy import**: parser, endpoint, review data; tests with generated sample decks.
 5. **Web app**: library badges, song page card, lyrics editor with import review, Tạo PowerPoint
    page with history, navigation, both languages; tests.
 6. **QA and docs**: generated decks opened and rendered in PowerPoint, schema-validated; README and
    architecture updated.
+
+Later: one flow for both days (`THU_NAM_v2`, `CN_v2`: one deck per click, a file name, a
+first-slide picture); the ZIP of both decks was removed with it.
 
 Not built (as specified): liturgical calendar, automatic Thursday/Sunday titles, AI covers,
 playlists, AI verse selection, OCR from PDF, automatic lyric rewriting, a visual template editor,

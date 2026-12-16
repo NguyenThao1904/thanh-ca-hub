@@ -145,6 +145,8 @@ def test_copy_to_a_bucket_and_back(app, settings, admin, sample_songs, tmp_path)
     assert copy_library(settings, hosted).files == 3
     keys = [item["Key"] for item in s3.list_objects_v2(Bucket="choir-files")["Contents"]]
     assert len(keys) == 3 and all(key.startswith("thanhca/") for key in keys)
+    # Content types come from the rows, or from the extension where a table has none.
+    assert s3.head_object(Bucket="choir-files", Key="thanhca/" + DECK)["ContentType"] == PPTX_MIME_TYPE
 
     back = local_place(tmp_path / "back")
     report = copy_library(hosted, back)
