@@ -8,6 +8,7 @@ included.
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass
 from typing import Any
 
@@ -68,6 +69,24 @@ def resolve_slides(lyrics: dict[str, Any], sequence: list[str]) -> list[LyricSli
                 )
             )
     return slides
+
+
+# "Alleluia", "Alleluia!", "ALLELUIA." ... typed at the start or the end of the verse.
+_ALLELUIA_AT_START = re.compile(r"^(?:\s*\ballel[uú]ia\b[\s!.,;:]*)+", re.IGNORECASE)
+_ALLELUIA_AT_END = re.compile(r"(?:[\s,;:]*\ballel[uú]ia\b[!.]*)+\s*$", re.IGNORECASE)
+
+
+def framed_alleluia(text: str, opening: str, closing: str) -> str:
+    """The text of the Alleluia slide: the verse typed for the week between the template's
+    opening ("Alleluia! Alleluia!") and closing ("Alleluia!"), on its first and last line. The
+    Alleluias typed at either end are left out first, so a verse typed with them (as before they
+    were added) does not get them twice."""
+    verse = text.strip()
+    if opening:
+        verse = _ALLELUIA_AT_START.sub("", verse)
+    if closing:
+        verse = _ALLELUIA_AT_END.sub("", verse)
+    return " ".join(part for part in (opening, verse.strip(), closing) if part)
 
 
 def label_prefix(label: str) -> str:

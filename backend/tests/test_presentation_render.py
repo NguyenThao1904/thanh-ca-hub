@@ -14,7 +14,7 @@ from pptx.oxml.ns import qn
 from pptx.util import Emu
 
 from thanhca.presentation import fit
-from thanhca.presentation.content import SongContent, WeeklyContent, label_prefix, resolve_slides
+from thanhca.presentation.content import SongContent, WeeklyContent, framed_alleluia, label_prefix, resolve_slides
 from thanhca.presentation.measure import measure_lyrics
 from thanhca.presentation.render import render_presentation
 from thanhca.presentation.templates import TEMPLATES, get_template
@@ -187,7 +187,7 @@ def test_several_hiep_le_songs_follow_each_other_with_the_logo_between(template)
 def test_thursday_and_sunday_differ_only_in_the_first_slide():
     thu_nam, cn = get_template("THU_NAM"), get_template("CN")
     assert (thu_nam.file_name, cn.file_name) == ("THỨ 5.pptx", "CN.pptx")
-    assert (thu_nam.version, cn.version) == ("THU_NAM_v2", "CN_v2")
+    assert (thu_nam.version, cn.version) == ("THU_NAM_v3", "CN_v3")
     assert cn.cover.lines == () and cn.cover.note == ""
     assert thu_nam.cover.lines and thu_nam.cover.note
     different = {"id", "version", "file_name", "title", "cover"}
@@ -298,6 +298,50 @@ def test_alleluia_is_highlighted_in_yellow():
     assert colours[" Lời tung hô. "] == "FFFFFF"
 
 
+@pytest.mark.parametrize(
+    ("typed", "slide"),
+    [
+        # Only the verse typed: the Alleluias are added around it.
+        ("Chúa phán: “Nếu ai yêu mến Thầy”.", "Alleluia! Alleluia! Chúa phán: “Nếu ai yêu mến Thầy”. Alleluia!"),
+        # Typed with them, as before they were added: not twice.
+        ("Alleluia! Alleluia! Lời tung hô. Alleluia!", "Alleluia! Alleluia! Lời tung hô. Alleluia!"),
+        (
+            "ALLELUIA, alleluia.\nChúa phán:\n“Nếu ai”.\nAlleluia.",
+            "Alleluia! Alleluia! Chúa phán:\n“Nếu ai”. Alleluia!",
+        ),
+        ("Allelúia! Câu. Allelúia", "Alleluia! Alleluia! Câu. Alleluia!"),
+        # An Alleluia inside the verse stays.
+        ("Hãy hát Alleluia mừng Chúa.", "Alleluia! Alleluia! Hãy hát Alleluia mừng Chúa. Alleluia!"),
+        ("Alleluia!", "Alleluia! Alleluia! Alleluia!"),
+    ],
+)
+def test_the_alleluia_verse_is_sung_between_alleluias(typed, slide):
+    template = get_template("THU_NAM")
+    assert (template.alleluia_opening, template.alleluia_closing) == ("Alleluia! Alleluia!", "Alleluia!")
+    assert get_template("CN").alleluia_opening == template.alleluia_opening
+    assert framed_alleluia(typed, template.alleluia_opening, template.alleluia_closing) == slide
+    # A template without them shows the text as typed.
+    assert framed_alleluia(f" {typed} ", "", "") == typed
+
+
+def test_the_alleluias_added_are_yellow_on_the_slide():
+    content = dataclasses.replace(week(), alleluia_text="Chúa phán: “Nếu ai yêu mến Thầy\nthì sẽ giữ lời Thầy”.")
+    prs = Presentation(io.BytesIO(render_presentation(content, get_template("CN")).data))
+    slide = next(slide for slide in prs.slides if slide_text(slide).startswith("Alleluia! Alleluia!"))
+    (body,) = [shape for shape in slide.shapes if shape.has_text_frame]
+    first, last = body.text_frame.paragraphs
+    assert [(run.text, str(run.font.color.rgb)) for run in first.runs] == [
+        ("Alleluia!", "FFFF00"),
+        (" ", "FFFFFF"),
+        ("Alleluia!", "FFFF00"),
+        (" Chúa phán: “Nếu ai yêu mến Thầy", "FFFFFF"),
+    ]
+    assert [(run.text, str(run.font.color.rgb)) for run in last.runs] == [
+        ("thì sẽ giữ lời Thầy”. ", "FFFFFF"),
+        ("Alleluia!", "FFFF00"),
+    ]
+
+
 def test_a_slide_too_long_for_one_slide_is_split_and_reported():
     long_verse = " ".join(["Xin cho lòng chúng con luôn mở rộng chờ mong Chúa đến."] * 5)
     lyrics = {"verses": [{"id": "verse_1", "label": "1", "slides": [long_verse]}], "chorus": None}
@@ -332,7 +376,7 @@ def test_the_file_has_no_personal_data_or_leftovers():
     assert not any("thumbnail" in name or "printerSettings" in name for name in names)
     assert len([name for name in names if name.startswith("ppt/slideLayouts/slideLayout")]) == 1
     assert "<dc:creator>Thánh Ca Hub</dc:creator>" in core
-    assert "<cp:keywords>THU_NAM_v2</cp:keywords>" in core
+    assert "<cp:keywords>THU_NAM_v3</cp:keywords>" in core
     assert "<PresentationFormat>Widescreen</PresentationFormat>" in app
 
     prs = Presentation(io.BytesIO(data))

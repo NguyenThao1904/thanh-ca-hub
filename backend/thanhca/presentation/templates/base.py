@@ -136,6 +136,10 @@ class PresentationTemplate:
     body_anchor: Anchor = "middle"
     # The separator picture also between two songs of one section (several Hiệp lễ songs).
     separator_between_songs: bool = True
+    # Added before and after the Alleluia verse typed for the week ("" for nothing), highlighted
+    # like every "Alleluia" (content.framed_alleluia).
+    alleluia_opening: str = ""
+    alleluia_closing: str = ""
 
     # --- Geometry --------------------------------------------------------------------
 

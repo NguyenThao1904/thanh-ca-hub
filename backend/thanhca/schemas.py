@@ -14,7 +14,7 @@ from pydantic import BaseModel, BeforeValidator, ConfigDict, Field, ValidationIn
 from pydantic.alias_generators import to_camel
 from pydantic_core import PydanticCustomError
 
-from .models import MAX_BINDERS, MAX_HIEP_LE_SONGS, MAX_PAGE, MAX_SONG_NUMBER
+from .models import MAX_BINDERS, MAX_HIEP_LE_SONGS, MAX_PAGE, MAX_SEQUENCE, MAX_SONG_NUMBER
 from .security import PASSWORD_MAX, PASSWORD_MIN
 from .text import clean_line, clean_lyrics, clean_text, fold, nfc
 
@@ -427,9 +427,44 @@ def _song_list(value: Any) -> list[int | None]:
     return [_optional_id.func(item) for item in value]
 
 
+# The song sections of the API ("nhapLe") and of the database ("nhap_le").
+_SONG_SECTION_OF = {to_camel(section): section for section in ("nhap_le", "dang_le", "hiep_le", "ket_le")}
+
+
+def _sequence(value: Any) -> list[str] | None:
+    """The verses and choruses of a song in the order sung this week (block ids, e.g. "verse_1",
+    "chorus"); None for the song's own order. Ids the song does not have are left out later."""
+    if value is None:
+        return None
+    if not isinstance(value, list) or len(value) > MAX_SEQUENCE:
+        raise _error("errors.invalidInput")
+    if not all(isinstance(item, str) and 0 < len(item.strip()) <= 40 for item in value):
+        raise _error("errors.invalidInput")
+    return [item.strip() for item in value]
+
+
+def _sequences(value: Any) -> dict[str, list[list[str] | None]]:
+    """The order of each song this week, by section and in the order of its songs:
+    {"dangLe": [["verse_1", "chorus"]], "hiepLe": [null, ["chorus", "verse_2"]]}."""
+    if value is None:
+        return {}
+    if not isinstance(value, dict):
+        raise _error("errors.invalidInput")
+    sequences: dict[str, list[list[str] | None]] = {}
+    for field, orders in value.items():
+        section = _SONG_SECTION_OF.get(field)
+        if section is None or orders is None:
+            continue
+        if not isinstance(orders, list) or len(orders) > MAX_HIEP_LE_SONGS:
+            raise _error("errors.invalidInput")
+        sequences[section] = [_sequence(order) for order in orders]
+    return sequences
+
+
 SongSlot = Annotated[int | None, _optional_id]
 SongList = Annotated[list[int | None], BeforeValidator(_song_list)]
 WeeklyText = Annotated[str, BeforeValidator(_weekly_text)]
+SongSequences = Annotated[dict[str, list[list[str] | None]], BeforeValidator(_sequences)]
 
 
 class WeeklyInput(InputModel):
@@ -442,6 +477,9 @@ class WeeklyInput(InputModel):
     dang_le: SongSlot = None
     hiep_le: SongList = Field(default_factory=list)
     ket_le: SongSlot = None
+    # The songs sung in an order of their own this week ("Thứ tự hát"), each section's list in
+    # the order of its songs; a song left out or null follows its own order.
+    sequences: SongSequences = Field(default_factory=dict)
 
     def song_ids(self, section: str) -> list[int | None]:
         """The songs of a section in the order they are sung (several only at Hiệp lễ)."""
@@ -449,6 +487,11 @@ class WeeklyInput(InputModel):
         if isinstance(value, list):
             return list(value)
         return [] if value is None else [value]
+
+    def sequence(self, section: str, position: int) -> list[str] | None:
+        """The order chosen this week for the song at this place of the section, if any."""
+        orders = self.sequences.get(section) or []
+        return orders[position] if position < len(orders) else None
 
 
 _FILE_NAME_FORBIDDEN = re.compile(r'[\\/:*?"<>|]+')
@@ -554,6 +597,9 @@ class WeeklyPresentationOut(ApiModel):
     # In the order they are sung.
     hiep_le: list[SongRef]
     ket_le: SongRef | None
+    # The order of the songs sung in an order of their own this week, by section ("nhapLe", ...),
+    # each list in the order of that section's songs; null: the song's own order.
+    sequences: dict[str, list[list[str] | None]]
     created_at: datetime
     updated_at: datetime
     created_by_name: str | None

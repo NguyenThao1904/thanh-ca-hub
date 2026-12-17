@@ -57,6 +57,7 @@ from ..schemas import (
     WeeklyPresentationOut,
 )
 from ..storage import Storage
+from .lyrics import MAX_TOTAL_SLIDES
 from .songs import PENDING_UPLOAD_LIFETIME
 
 logger = logging.getLogger(__name__)
@@ -164,6 +165,12 @@ def presentation_out(db: Session, presentation: WeeklyPresentation) -> WeeklyPre
         dang_le=ref("dang_le"),
         hiep_le=section_refs("hiep_le"),
         ket_le=ref("ket_le"),
+        sequences={
+            SONG_FIELDS[section]: [
+                presentation.song_sequence(section, song_id) for song_id in ids[section] if song_id in refs
+            ]
+            for section in SONG_SECTIONS
+        },
         created_at=presentation.created_at,
         updated_at=presentation.updated_at,
         created_by_name=presentation.creator.display_name if presentation.creator else None,
@@ -246,21 +253,46 @@ def song_field(section: str, position: int) -> str:
     return field if position == 0 else f"{field}.{position}"
 
 
+def _block_ids(song: Song) -> set[str]:
+    lyrics = song.lyrics or {}
+    ids = {verse["id"] for verse in lyrics.get("verses") or []}
+    if lyrics.get("chorus"):
+        ids.add(lyrics["chorus"]["id"])
+    return ids
+
+
+def own_order(values: WeeklyInput, section: str, position: int, song: Song) -> list[str] | None:
+    """The order chosen this week for the song at this place, without verses the song no longer
+    has; None when it is the song's own order (or the song has no lyrics to order)."""
+    chosen = values.sequence(section, position)
+    if chosen is None or not song.lyrics:
+        return None
+    blocks = _block_ids(song)
+    chosen = [block_id for block_id in chosen if block_id in blocks]
+    return None if chosen == (song.presentation_sequence or []) else chosen
+
+
 def weekly_content(values: WeeklyInput, songs: SectionSongs, errors: dict[str, str] | None = None) -> WeeklyContent:
     """The content of the decks, or AppError(422) naming every field still to complete (with
-    `errors` already found in the rest of the request)."""
+    `errors` already found in the rest of the request). Each song follows the order chosen for it
+    this week, or its own."""
     errors = dict(errors or {})
     contents: dict[str, tuple[SongContent, ...]] = {}
     for section in SONG_SECTIONS:
         chosen = songs[section] or [None]
         section_contents: list[SongContent] = []
         for position, song in enumerate(chosen):
+            field = song_field(section, position)
             if song is None:
-                errors[song_field(section, position)] = "errors.songRequired"
+                errors[field] = "errors.songRequired"
                 continue
-            slides = resolve_slides(song.lyrics or {}, song.presentation_sequence or [])
+            order = own_order(values, section, position, song)
+            slides = resolve_slides(song.lyrics or {}, song.presentation_sequence or [] if order is None else order)
             if not slides:
-                errors[song_field(section, position)] = "errors.songHasNoLyrics"
+                errors[field] = "errors.songHasNoLyrics" if order is None else "errors.sequenceEmpty"
+                continue
+            if len(slides) > MAX_TOTAL_SLIDES:
+                errors[field] = "errors.tooManyPresentationSlides"
                 continue
             section_contents.append(SongContent(section, song.id, song.title, song.location, tuple(slides)))
         contents[section] = tuple(section_contents)
@@ -281,11 +313,18 @@ def _week_columns(values: WeeklyInput, songs: SectionSongs) -> tuple[dict[str, A
     position, song id) of the songs after the first one. Only songs found count: a draft keeps
     the songs chosen, in order, without the empty places."""
     chosen = {section: [song.id for song in songs[section] if song is not None] for section in SONG_SECTIONS}
+    sequences: dict[str, dict[str, list[str]]] = {}
+    for section in SONG_SECTIONS:
+        for position, song in enumerate(songs[section]):
+            order = own_order(values, section, position, song) if song is not None else None
+            if song is not None and order is not None:
+                sequences.setdefault(section, {})[str(song.id)] = order
     columns = {
         **{f"{section}_song_id": next(iter(chosen[section]), None) for section in SONG_SECTIONS},
         "dap_ca_title": values.dap_ca_title or "",
         "dap_ca_text": values.dap_ca_text,
         "alleluia_text": values.alleluia_text,
+        "song_sequences": sequences or None,
     }
     more = sorted(
         (section, position, song_id)
@@ -368,12 +407,17 @@ def _save_week(
 
 
 def _snapshot(values: WeeklyInput, songs: SectionSongs) -> dict[str, Any]:
+    def song_entry(section: str, position: int, song: Song) -> dict[str, Any]:
+        entry: dict[str, Any] = {"id": song.id, "title": song.title, "location": song.location}
+        order = own_order(values, section, position, song)
+        if order is not None:
+            entry["sequence"] = order
+        return entry
+
     return {
         "songs": {
             SONG_FIELDS[section]: [
-                {"id": song.id, "title": song.title, "location": song.location}
-                for song in section_songs
-                if song is not None
+                song_entry(section, position, song) for position, song in enumerate(section_songs) if song is not None
             ]
             for section, section_songs in songs.items()
         },

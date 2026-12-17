@@ -11,8 +11,10 @@ import type {
   PresentationWarning,
   SnapshotSong,
   SongListItem,
+  SongLyrics,
   SongRef,
   SongSection,
+  SongSequences,
   WeeklyInput,
   WeeklyPresentation,
 } from "@/api/types";
@@ -44,14 +46,17 @@ export function isSongSection(row: WeeklyRow): row is SongSection {
 /** How many songs a section can have: several only at Hiệp Lễ (MAX_HIEP_LE_SONGS on the server). */
 export const MAX_SONGS: Record<SongSection, number> = { nhapLe: 1, dangLe: 1, hiepLe: 5, ketLe: 1 };
 
-/** One song place of the form; the key keeps its search box in place when places are moved. */
-export type SongSlot = { key: string; song: SongRef | null };
+/**
+ * One song place of the form; the key keeps its search box in place when places are moved.
+ * `sequence`: the verses and choruses in the order sung this week, null for the song's own order.
+ */
+export type SongSlot = { key: string; song: SongRef | null; sequence: string[] | null };
 
 let slotCount = 0;
 
-export function songSlot(song: SongRef | null = null): SongSlot {
+export function songSlot(song: SongRef | null = null, sequence: string[] | null = null): SongSlot {
   slotCount += 1;
-  return { key: `song-${slotCount}`, song };
+  return { key: `song-${slotCount}`, song, sequence };
 }
 
 export type WeeklyValues = {
@@ -72,14 +77,17 @@ export function emptyValues(): WeeklyValues {
 }
 
 export function valuesFrom(presentation: WeeklyPresentation): WeeklyValues {
-  const slots = (songs: SongRef[]) => (songs.length > 0 ? songs.map((song) => songSlot(song)) : [songSlot()]);
-  const one = (song: SongRef | null) => slots(song ? [song] : []);
+  const slots = (section: SongSection, songs: SongRef[]) => {
+    const sequences = presentation.sequences?.[section] ?? [];
+    return songs.length > 0 ? songs.map((song, index) => songSlot(song, sequences[index] ?? null)) : [songSlot()];
+  };
+  const one = (section: SongSection, song: SongRef | null) => slots(section, song ? [song] : []);
   return {
     songs: {
-      nhapLe: one(presentation.nhapLe),
-      dangLe: one(presentation.dangLe),
-      hiepLe: slots(presentation.hiepLe),
-      ketLe: one(presentation.ketLe),
+      nhapLe: one("nhapLe", presentation.nhapLe),
+      dangLe: one("dangLe", presentation.dangLe),
+      hiepLe: slots("hiepLe", presentation.hiepLe),
+      ketLe: one("ketLe", presentation.ketLe),
     },
     dapCaTitle: presentation.dapCaTitle,
     dapCaText: presentation.dapCaText,
@@ -89,6 +97,8 @@ export function valuesFrom(presentation: WeeklyPresentation): WeeklyValues {
 
 export function weeklyInput(values: WeeklyValues): WeeklyInput {
   const first = (section: SongSection) => values.songs[section][0]?.song?.id ?? null;
+  // Aligned with the places of each section, as the songs are sent.
+  const orders = (section: SongSection) => values.songs[section].map((slot) => (slot.song ? slot.sequence : null));
   return {
     nhapLe: first("nhapLe"),
     dapCaTitle: values.dapCaTitle,
@@ -97,12 +107,18 @@ export function weeklyInput(values: WeeklyValues): WeeklyInput {
     dangLe: first("dangLe"),
     hiepLe: values.songs.hiepLe.map((slot) => slot.song?.id ?? null),
     ketLe: first("ketLe"),
+    sequences: Object.fromEntries(SONG_SECTIONS.map((section) => [section, orders(section)])) as SongSequences,
   };
 }
 
 /** The ids of the songs chosen in a section, in order (empty places left out). */
 export function chosenIds(slots: SongSlot[]): number[] {
   return slots.flatMap((slot) => (slot.song ? [slot.song.id] : []));
+}
+
+/** The songs chosen in a section with their order this week, to compare two inputs. */
+function chosenSongs(slots: SongSlot[]): string {
+  return JSON.stringify(slots.flatMap((slot) => (slot.song ? [[slot.song.id, slot.sequence]] : [])));
 }
 
 /** The field of a song place, as in the server's messages: "hiepLe", then "hiepLe.1", "hiepLe.2". */
@@ -210,6 +226,46 @@ export function moveItem<T>(items: T[], from: number, to: number): T[] {
   return next;
 }
 
+// --- The order a song is sung in this week ("Thứ tự hát") ------------------------------------
+
+/** A verse or the chorus of a chosen song, as the order of the week shows it. */
+export type OrderBlock = { id: string; label: string; chorus: boolean; slides: string[] };
+
+/** The song's verses in order, then its chorus. A verse without a label is named by its position. */
+export function orderBlocks(lyrics: SongLyrics | null): OrderBlock[] {
+  if (!lyrics) return [];
+  const verses = lyrics.verses.map((verse, index) => ({
+    id: verse.id,
+    label: verse.label.trim() || `#${index + 1}`,
+    chorus: false,
+    slides: verse.slides,
+  }));
+  const chorus = lyrics.chorus ? [{ id: lyrics.chorus.id, label: lyrics.chorus.label.trim() || "ĐK", chorus: true, slides: lyrics.chorus.slides }] : [];
+  return [...verses, ...chorus];
+}
+
+/** The order the song is sung in this week: the one chosen, without verses it no longer has, or its own. */
+export function songOrder(sequence: string[] | null, blocks: OrderBlock[], own: string[]): string[] {
+  if (sequence === null) return own;
+  const ids = new Set(blocks.map((block) => block.id));
+  return sequence.filter((id) => ids.has(id));
+}
+
+/** The order to keep for the week: null when it is the song's own, so later changes to the song apply. */
+export function chosenOrder(order: string[], own: string[]): string[] | null {
+  return order.join() === own.join() ? null : order;
+}
+
+/** The order as text, e.g. "1, ĐK, 2, ĐK". */
+export function orderText(order: string[], blocks: OrderBlock[]): string {
+  return order.map((id) => blocks.find((block) => block.id === id)?.label ?? "?").join(", ");
+}
+
+/** How many slides the order shows (each verse or chorus shows all its slides). */
+export function orderSlideCount(order: string[], blocks: OrderBlock[]): number {
+  return order.reduce((sum, id) => sum + (blocks.find((block) => block.id === id)?.slides.length ?? 0), 0);
+}
+
 /** The songs a batch of files was built from, per section in order (old batches have one per section). */
 export function snapshotSongs(inputs: GenerationBatch["inputs"], section: SongSection): SnapshotSong[] {
   const value = inputs.songs?.[section];
@@ -243,6 +299,40 @@ export function normalized(text: string) {
     .trim();
 }
 
+// --- The Alleluia slide ------------------------------------------------------------------------
+
+/** Added around the verse typed (alleluia_opening / alleluia_closing of the templates on the server). */
+export const ALLELUIA_OPENING = "Alleluia! Alleluia!";
+export const ALLELUIA_CLOSING = "Alleluia!";
+
+// The word, with or without an accent, as in render.py and content.py on the server.
+const ALLELUIA_WORD = String.raw`(?<![\p{L}\p{N}_])allel[uú]ia(?![\p{L}\p{N}_])`;
+const ALLELUIA_AT_START = new RegExp(String.raw`^(?:\s*${ALLELUIA_WORD}[\s!.,;:]*)+`, "iu");
+const ALLELUIA_AT_END = new RegExp(String.raw`(?:[\s,;:]*${ALLELUIA_WORD}[!.]*)+\s*$`, "iu");
+const ALLELUIA_HIGHLIGHT = new RegExp(String.raw`${ALLELUIA_WORD}[!.]*`, "giu");
+
+/**
+ * The text of the Alleluia slide (framed_alleluia on the server): the verse typed between
+ * "Alleluia! Alleluia!" and "Alleluia!". Alleluias typed at either end are not repeated.
+ */
+export function framedAlleluia(text: string): string {
+  const verse = normalized(text).replace(ALLELUIA_AT_START, "").replace(ALLELUIA_AT_END, "").trim();
+  return [ALLELUIA_OPENING, verse, ALLELUIA_CLOSING].filter(Boolean).join(" ");
+}
+
+/** One line of the Alleluia slide in parts, the word "Alleluia" (highlighted in yellow) apart. */
+export function alleluiaParts(line: string): { text: string; alleluia: boolean }[] {
+  const parts: { text: string; alleluia: boolean }[] = [];
+  let position = 0;
+  for (const match of line.matchAll(ALLELUIA_HIGHLIGHT)) {
+    if (match.index > position) parts.push({ text: line.slice(position, match.index), alleluia: false });
+    parts.push({ text: match[0], alleluia: true });
+    position = match.index + match[0].length;
+  }
+  if (position < line.length) parts.push({ text: line.slice(position), alleluia: false });
+  return parts;
+}
+
 /** Something was chosen or typed (a new week then has input to lose). */
 export function hasInput(values: WeeklyValues) {
   return (
@@ -255,7 +345,7 @@ export function hasInput(values: WeeklyValues) {
 export function sameInput(values: WeeklyValues, presentation: WeeklyPresentation) {
   const saved = valuesFrom(presentation);
   return (
-    SONG_SECTIONS.every((section) => chosenIds(values.songs[section]).join() === chosenIds(saved.songs[section]).join()) &&
+    SONG_SECTIONS.every((section) => chosenSongs(values.songs[section]) === chosenSongs(saved.songs[section])) &&
     normalized(values.dapCaTitle).replace(/\n/g, " ") === normalized(saved.dapCaTitle) &&
     normalized(values.dapCaText) === normalized(saved.dapCaText) &&
     normalized(values.alleluiaText) === normalized(saved.alleluiaText)

@@ -203,6 +203,13 @@ export type SongSection = "nhapLe" | "dangLe" | "hiepLe" | "ketLe";
 
 export type SongRef = { id: number; title: string; location: string; composer: string | null; hasLyrics: boolean };
 
+/**
+ * The verses and choruses of each song sung in an order of its own this week ("Thứ tự hát"), as
+ * block ids ("verse_1", "chorus"), by section and in the order of the section's songs; null: the
+ * song's own order.
+ */
+export type SongSequences = Record<SongSection, (string[] | null)[]>;
+
 export type WeeklyInput = {
   nhapLe: number | null;
   dapCaTitle: string;
@@ -212,6 +219,8 @@ export type WeeklyInput = {
   /** In the order they are sung; null for a place still to choose (reported by the server). */
   hiepLe: (number | null)[];
   ketLe: number | null;
+  /** Aligned with the places sent (nhapLe is one place, hiepLe each of its places). */
+  sequences: SongSequences;
 };
 
 /**
@@ -262,6 +271,8 @@ export type WeeklyPresentation = {
   /** In the order they are sung. */
   hiepLe: SongRef[];
   ketLe: SongRef | null;
+  /** Aligned with the songs above (a section without a song has an empty list). */
+  sequences: SongSequences;
   createdAt: string;
   updatedAt: string;
   createdByName: string | null;
@@ -293,7 +304,8 @@ export type PresentationDraft = {
 /** Most recently saved first: at most 20 of `total`. */
 export type PresentationDrafts = { items: PresentationDraft[]; total: number };
 
-export type SnapshotSong = { id: number; title: string; location: string };
+/** `sequence`: the verses and choruses in the order sung that week, when not the song's own. */
+export type SnapshotSong = { id: number; title: string; location: string; sequence?: string[] };
 
 /**
  * What a batch of files was built from (kept as it was, even if the songs change later). Each

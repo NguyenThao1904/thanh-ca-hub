@@ -28,7 +28,7 @@ from pptx.presentation import Presentation as PresentationObject
 from pptx.slide import Slide
 from pptx.util import Emu
 
-from .content import SongContent, WeeklyContent, label_prefix
+from .content import SongContent, WeeklyContent, framed_alleluia, label_prefix
 from .fit import Area, FittedText, best_size, fit_text, layout
 from .fit import TextStyle as FitStyle
 from .templates.base import (
@@ -423,7 +423,7 @@ class _Builder:
         style = template.alleluia
         fitted = self.text_slides(
             None,
-            content.alleluia_text,
+            framed_alleluia(content.alleluia_text, template.alleluia_opening, template.alleluia_closing),
             style,
             lambda chunk: _highlighted_lines(chunk, style.color, template.alleluia_highlight),
             "Alleluia",

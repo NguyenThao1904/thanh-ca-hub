@@ -17,11 +17,12 @@ import {
   WandSparkles,
   X,
 } from "lucide-react";
-import { useEffect, useMemo, useRef, useState, type DragEvent, type ReactNode, type RefObject } from "react";
+import { useEffect, useMemo, useRef, useState, type DragEvent, type RefObject } from "react";
 import { api, errorOf } from "@/api/client";
 import type { LyricsFit, PresentationImport, SlideFit } from "@/api/types";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import { ChipButton } from "@/components/ui/chip-button";
 import { ConfirmDialog } from "@/components/ui/dialog";
 import { FieldError, Input, Textarea } from "@/components/ui/field";
 import { IconButton } from "@/components/ui/icon-button";
@@ -536,21 +537,6 @@ function SequenceEditor({
       ) : null}
       {projected > 0 ? <p className="mt-2 text-sm text-stone-600">{t("lyrics.projectedCount", { count: projected })}</p> : null}
     </div>
-  );
-}
-
-function ChipButton({ label, disabled, onClick, children }: { label: string; disabled: boolean; onClick: () => void; children: ReactNode }) {
-  return (
-    <button
-      type="button"
-      onClick={onClick}
-      disabled={disabled}
-      aria-label={label}
-      title={label}
-      className="inline-flex size-8 items-center justify-center rounded-md text-stone-500 hover:bg-black/5 hover:text-stone-900 disabled:pointer-events-none disabled:opacity-30"
-    >
-      {children}
-    </button>
   );
 }
 

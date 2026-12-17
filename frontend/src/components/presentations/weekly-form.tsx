@@ -18,12 +18,14 @@ import { formatDateTime, formatTime } from "@/lib/format";
 import { useI18n } from "@/lib/i18n/client";
 import { localeTag, type MessageKey } from "@/lib/i18n/config";
 import {
+  alleluiaParts,
   deckSettingsFrom,
   DEFAULT_FILE_NAMES,
   emptyValues,
   fieldElementId,
   fieldOrder,
   fileUrl,
+  framedAlleluia,
   generateInput,
   IDLE_SAVE_MS,
   isSongSection,
@@ -31,6 +33,7 @@ import {
   MAX_FILE_NAME_LENGTH,
   MAX_SONGS,
   moveItem,
+  normalized,
   PRESENTATION_TYPES,
   sameInput,
   settingsOf,
@@ -48,6 +51,7 @@ import {
 } from "@/lib/presentations";
 import { cn } from "@/lib/utils";
 import { CoverPicker } from "./cover-picker";
+import { SongOrder } from "./song-order";
 import { SongPicker } from "./song-picker";
 
 /** "form": the Tạo PowerPoint button; a number: the file being made again. */
@@ -171,12 +175,21 @@ export function WeeklyForm({
     });
   }
 
-  function setSong(section: SongSection, index: number, song: SongRef | null) {
+  function setSlot(section: SongSection, index: number, change: Partial<SongSlot>) {
     setValues((current) => ({
       ...current,
-      songs: { ...current.songs, [section]: current.songs[section].map((slot, at) => (at === index ? { ...slot, song } : slot)) },
+      songs: { ...current.songs, [section]: current.songs[section].map((slot, at) => (at === index ? { ...slot, ...change } : slot)) },
     }));
     clearError(songField(section, index));
+  }
+
+  /** Another song starts with its own order. */
+  function setSong(section: SongSection, index: number, song: SongRef | null) {
+    setSlot(section, index, { song, sequence: null });
+  }
+
+  function setSequence(section: SongSection, index: number, sequence: string[] | null) {
+    setSlot(section, index, { sequence });
   }
 
   function setSlots(section: SongSection, slots: SongSlot[]) {
@@ -333,15 +346,26 @@ export function WeeklyForm({
       const id = fieldElementId(field);
       const label = several ? t("presentations.songNumber", { section: heading, n: index + 1 }) : heading;
       const picker = (
-        <SongPicker
-          id={id}
-          label={label}
-          labelInput={several}
-          value={slot.song}
-          onChange={(song) => setSong(section, index, song)}
-          error={errors[field]}
-          disabled={busy}
-        />
+        <div className="space-y-2">
+          <SongPicker
+            id={id}
+            label={label}
+            labelInput={several}
+            value={slot.song}
+            onChange={(song) => setSong(section, index, song)}
+            error={errors[field]}
+            disabled={busy}
+          />
+          {slot.song ? (
+            <SongOrder
+              id={`${id}-order`}
+              song={slot.song}
+              sequence={slot.sequence}
+              onChange={(sequence) => setSequence(section, index, sequence)}
+              disabled={busy}
+            />
+          ) : null}
+        </div>
       );
       if (!several) return <div key={slot.key}>{picker}</div>;
       return (
@@ -454,25 +478,28 @@ export function WeeklyForm({
     }
     return (
       <Row key={name} heading={heading}>
-        <Field
-          id="weekly-alleluiaText"
-          label={t("presentations.alleluiaText")}
-          required
-          hint={t("presentations.textHelp")}
-          error={errors.alleluiaText ? t(errors.alleluiaText) : null}
-        >
-          {(control) => (
-            <Textarea
-              {...control}
-              value={values.alleluiaText}
-              onChange={(event) => setText("alleluiaText", event.target.value)}
-              rows={Math.max(3, values.alleluiaText.split("\n").length + 1)}
-              maxLength={3000}
-              disabled={busy}
-              className="min-h-0 font-medium"
-            />
-          )}
-        </Field>
+        <div className="space-y-3">
+          <Field
+            id="weekly-alleluiaText"
+            label={t("presentations.alleluiaText")}
+            required
+            hint={t("presentations.alleluiaHelp")}
+            error={errors.alleluiaText ? t(errors.alleluiaText) : null}
+          >
+            {(control) => (
+              <Textarea
+                {...control}
+                value={values.alleluiaText}
+                onChange={(event) => setText("alleluiaText", event.target.value)}
+                rows={Math.max(3, values.alleluiaText.split("\n").length + 1)}
+                maxLength={3000}
+                disabled={busy}
+                className="min-h-0 font-medium"
+              />
+            )}
+          </Field>
+          {normalized(values.alleluiaText) ? <AlleluiaPreview text={values.alleluiaText} /> : null}
+        </div>
       </Row>
     );
   }
@@ -700,6 +727,29 @@ function Row({
         </h3>
       )}
       <div className="min-w-0">{children}</div>
+    </div>
+  );
+}
+
+/** The Alleluia slide's text as it will be projected: Alleluias added, the word in yellow. */
+function AlleluiaPreview({ text }: { text: string }) {
+  const { t } = useI18n();
+  return (
+    <div>
+      <p className="text-sm font-medium text-stone-600">{t("presentations.alleluiaPreview")}</p>
+      <div className="mt-1 rounded-lg bg-[#002060] px-4 py-3 text-lg leading-snug font-bold text-white shadow-sm sm:text-xl">
+        {framedAlleluia(text)
+          .split("\n")
+          .map((line, index) => (
+            <p key={index}>
+              {alleluiaParts(line).map((part, at) => (
+                <span key={at} className={part.alleluia ? "text-[#ffff00]" : undefined}>
+                  {part.text}
+                </span>
+              ))}
+            </p>
+          ))}
+      </div>
     </div>
   );
 }

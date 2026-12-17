@@ -12,7 +12,7 @@ from .thu_nam import TEMPLATE as THU_NAM
 TEMPLATE = replace(
     THU_NAM,
     id="CN",
-    version="CN_v2",
+    version="CN_v3",
     file_name="CN.pptx",
     title="CN",
     cover=Cover(lines=(), style=THU_NAM.cover.style, note=""),

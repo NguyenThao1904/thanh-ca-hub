@@ -137,7 +137,7 @@ def test_one_click_makes_one_deck_from_the_week(app, admin, week_songs):
     assert thu_nam["presentationType"] == "THU_NAM"
     assert thu_nam["status"] == "succeeded"
     assert thu_nam["fileName"] == "THỨ 5.pptx"
-    assert thu_nam["templateVersion"] == "THU_NAM_v2"
+    assert thu_nam["templateVersion"] == "THU_NAM_v3"
     assert thu_nam["current"] is True
     assert thu_nam["coverImageId"] is None
 
@@ -159,7 +159,7 @@ def test_the_sunday_deck_differs_only_by_its_empty_first_slide(app, admin, week_
     thu_nam = generate(admin, week_songs, "THU_NAM").json()
     week = generate(admin, week_songs, "CN", presentation_id=thu_nam["id"]).json()
     cn, first = week["generations"]
-    assert (cn["presentationType"], cn["fileName"], cn["templateVersion"]) == ("CN", "CN.pptx", "CN_v2")
+    assert (cn["presentationType"], cn["fileName"], cn["templateVersion"]) == ("CN", "CN.pptx", "CN_v3")
     assert cn["slideCount"] == first["slideCount"]
     cn_deck, thu_nam_deck = deck(admin, week["id"], cn), deck(admin, week["id"], first)
     assert slide_texts(cn_deck)[0] == ""
@@ -661,3 +661,137 @@ def test_a_replacement_logo_in_the_data_folder_is_used(app, admin, week_songs, t
         assert pictures[0].image.size == (160, 90)
     finally:
         logo.unlink()
+
+
+# --- A song's order this week ("Thứ tự hát") ------------------------------------------------
+
+
+def four_verses(name: str) -> dict:
+    """A song of four verses and a chorus, sung 1, ĐK, 2, ĐK, 3, ĐK, 4, ĐK by default."""
+    verses = [{"id": f"verse_{n}", "label": str(n), "slides": [f"{name} lời {n}"]} for n in range(1, 5)]
+    return {
+        "lyrics": {"verses": verses, "chorus": {"id": "chorus", "label": "ĐK", "slides": [f"{name} điệp khúc"]}},
+        "presentationSequence": [item for n in range(1, 5) for item in (f"verse_{n}", "chorus")],
+    }
+
+
+def section_slides(texts: list[str], heading: str) -> list[str]:
+    """The lyrics of one song in the deck: from its heading slide to the next separator."""
+    start = next(index for index, text in enumerate(texts) if text.startswith(heading))
+    end = texts.index("", start)
+    return [texts[start].split(" | ", 1)[1], *texts[start + 1 : end]]
+
+
+@pytest.fixture
+def offertory(admin, week_songs) -> int:
+    song = week_songs["dangLe"]
+    assert admin.put(f"/api/songs/{song}/lyrics", json=four_verses("Dâng")).status_code == 200
+    return song
+
+
+def test_a_song_can_be_sung_in_an_order_of_its_own_this_week(app, admin, week_songs, offertory):
+    order = ["verse_1", "verse_2", "chorus", "verse_3", "chorus"]
+    response = generate(admin, week_songs, "THU_NAM", sequences={"dangLe": [order]})
+    assert response.status_code == 200, response.text
+    week = response.json()
+    assert week["sequences"] == {"nhapLe": [None], "dangLe": [order], "hiepLe": [None], "ketLe": [None]}
+
+    texts = slide_texts(deck(admin, week["id"], week["generations"][0]))
+    assert section_slides(texts, "DÂNG LỄ: ") == [
+        "1. Dâng lời 1",
+        "2. Dâng lời 2",
+        "ĐK: Dâng điệp khúc",
+        "3. Dâng lời 3",
+        "ĐK: Dâng điệp khúc",
+    ]
+    # The other songs follow their own order.
+    assert section_slides(texts, "NHẬP LỄ: ")[0] == "ĐK: Bài 1 điệp khúc"
+    # The song itself is not changed, and the history keeps the order used.
+    assert (
+        admin.get(f"/api/songs/{offertory}").json()["presentationSequence"] == four_verses("x")["presentationSequence"]
+    )
+    history = admin.get("/api/presentations/history").json()["items"][0]["inputs"]["songs"]
+    assert history["dangLe"][0]["sequence"] == order
+    assert "sequence" not in history["nhapLe"][0]
+    assert admin.get(f"/api/presentations/{week['id']}").json()["sequences"]["dangLe"] == [order]
+
+
+def test_the_song_s_own_order_and_verses_it_does_not_have_are_not_kept(app, admin, week_songs, offertory):
+    own = four_verses("x")["presentationSequence"]
+    week = generate(admin, week_songs, "THU_NAM", sequences={"dangLe": [own], "nhapLe": None}).json()
+    assert week["sequences"]["dangLe"] == [None]
+    with app.state.db.session() as session:
+        assert session.get(WeeklyPresentation, week["id"]).song_sequences is None
+
+    again = generate(
+        admin,
+        week_songs,
+        "THU_NAM",
+        presentation_id=week["id"],
+        sequences={"dangLe": [["verse_9", "verse_4", "chorus"]]},
+    ).json()
+    assert again["revision"] == 2
+    assert again["sequences"]["dangLe"] == [["verse_4", "chorus"]]
+    with app.state.db.session() as session:
+        stored = session.get(WeeklyPresentation, week["id"]).song_sequences
+    assert stored == {"dang_le": {str(offertory): ["verse_4", "chorus"]}}
+
+    # The same order again is no new revision; going back to the song's own order is one.
+    same = generate(
+        admin, week_songs, "CN", presentation_id=week["id"], sequences={"dangLe": [["verse_4", "chorus"]]}
+    ).json()
+    assert same["revision"] == 2
+    back = generate(admin, week_songs, "CN", presentation_id=week["id"]).json()
+    assert (back["revision"], back["sequences"]["dangLe"]) == (3, [None])
+
+
+def test_an_order_follows_its_song_when_songs_are_moved(app, admin, week_songs, communion_songs):
+    first, second = week_songs["hiepLe"], communion_songs[0]
+    week = generate(admin, week_songs, "THU_NAM", hiepLe=[first, second], sequences={"hiepLe": [None, ["chorus"]]})
+    assert week.json()["sequences"]["hiepLe"] == [None, ["chorus"]]
+    swapped = generate(
+        admin,
+        week_songs,
+        "THU_NAM",
+        presentation_id=week.json()["id"],
+        hiepLe=[second, first],
+        sequences={"hiepLe": [["chorus"], None]},
+    ).json()
+    assert swapped["sequences"]["hiepLe"] == [["chorus"], None]
+    texts = slide_texts(deck(admin, swapped["id"], swapped["generations"][0]))
+    assert section_slides(texts, f"HIỆP LỄ: {song_title(app, second).upper()}") == ["ĐK: Hiệp 2 điệp khúc"]
+
+
+def test_an_order_of_its_own_is_checked(app, admin, week_songs, offertory):
+    empty = generate(admin, week_songs, "THU_NAM", sequences={"dangLe": [[]]})
+    assert error_of(empty)["fieldErrors"] == {"dangLe": "errors.sequenceEmpty"}
+    gone = generate(admin, week_songs, "THU_NAM", sequences={"dangLe": [["verse_9"]]})
+    assert error_of(gone)["fieldErrors"] == {"dangLe": "errors.sequenceEmpty"}
+    too_many = generate(admin, week_songs, "THU_NAM", sequences={"dangLe": [["verse_1"] * 61]})
+    assert error_of(too_many)["fieldErrors"] == {"sequences": "errors.invalidInput"}
+    for wrong in ("verse_1", {"dangLe": "verse_1"}, {"dangLe": [[1]]}, {"dangLe": [[" "]]}):
+        response = generate(admin, week_songs, "THU_NAM", sequences=wrong)
+        assert error_of(response)["fieldErrors"] == {"sequences": "errors.invalidInput"}, wrong
+    with app.state.db.session() as session:
+        assert session.scalar(select(func.count()).select_from(WeeklyPresentation)) == 0
+
+
+def test_a_draft_keeps_the_order_chosen(app, admin, week_songs, offertory):
+    with app.state.db.session() as session:
+        without_lyrics = session.scalar(select(Song.id).where(Song.id.not_in(week_songs.values())).limit(1))
+    values = {"dangLe": offertory, "ketLe": without_lyrics, "sequences": {"dangLe": [[]], "ketLe": [["chorus"]]}}
+    week = save_draft(admin, values).json()
+    # An emptied order is kept as it is (checked when a deck is made); a song without lyrics has none.
+    assert week["sequences"] == {"nhapLe": [], "dangLe": [[]], "hiepLe": [], "ketLe": [None]}
+    again = save_draft(admin, values, presentation_id=week["id"]).json()
+    assert again["revision"] == 1
+
+
+def test_only_the_alleluia_verse_needs_to_be_typed(app, admin, week_songs):
+    week = generate(admin, week_songs, "THU_NAM", alleluiaText="Chúa phán: “Nếu ai yêu mến Thầy”.").json()
+    (file,) = week["generations"]
+    texts = slide_texts(deck(admin, week["id"], file))
+    assert texts[7] == "Alleluia! Alleluia! Chúa phán: “Nếu ai yêu mến Thầy”. Alleluia!"
+    # The week keeps what was typed.
+    assert week["alleluiaText"] == "Chúa phán: “Nếu ai yêu mến Thầy”."
+    assert file["templateVersion"] == "THU_NAM_v3"

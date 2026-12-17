@@ -34,7 +34,7 @@ Three layers that do not know about each other's internals:
 | Layer | What it holds | Where |
 |---|---|---|
 | **Song library** | Songs, with optional *presentation lyrics*: verses and chorus as slides, and the order to sing them | `songs.lyrics`, `songs.presentation_sequence` |
-| **Weekly input** | Which song is sung at Nhập lễ, Dâng lễ, Hiệp lễ (one or several), Kết lễ (by id, never a copy of the lyrics), plus the Đáp ca and Alleluia text typed for that week | `weekly_presentations`, `weekly_presentation_songs` |
+| **Weekly input** | Which song is sung at Nhập lễ, Dâng lễ, Hiệp lễ (one or several), Kết lễ (by id, never a copy of the lyrics), the order of a song's verses when that week sings it differently, plus the Đáp ca and Alleluia text typed for that week | `weekly_presentations`, `weekly_presentation_songs` |
 | **Rendering** | Templates (configuration) and one engine that turns *content* into an editable .pptx | `thanhca/presentation/` |
 
 Backend modules (Python, like the rest of the server):
@@ -88,6 +88,7 @@ may be incomplete (any song slot or text empty); it is checked when a deck is ma
 | `revision` | int | +1 on every change; tells which generated files match the current input |
 | `presentation_type` | `THU_NAM` \| `CN`, nullable | the deck last made or saved with the draft (check constraint); null for weeks saved before drafts |
 | `file_name` | varchar(100), nullable | its file name without `.pptx`; null for the usual name |
+| `song_sequences` | JSON, nullable | songs sung in an order of their own this week ("Thứ tự hát"): `{"dang_le": {"31": ["verse_1", "verse_2", "chorus", "verse_3", "chorus"]}}`, by section and song id, so an order follows its song when songs are moved. A song not listed follows its own `presentation_sequence`; null when none has an order of its own. Added by migration `0007_song_sequences` |
 | `cover_image_id` | int, nullable, indexed | its first-slide picture. No foreign key: SQLite cannot add one to an existing table without rebuilding it, which would delete the rows referring to the week (migration `0005_presentation_drafts`); pictures are only deleted when no week and no file uses them |
 | `created_at/by`, `updated_at/by` | | like songs |
 
@@ -111,7 +112,7 @@ this table.
 | `presentation_id` | FK → weekly_presentations, `ON DELETE CASCADE` | |
 | `batch` | char(32) | one per click (files made before one deck per click may share one: "Tạo cả 2") |
 | `presentation_type` | `THU_NAM` \| `CN` | check constraint |
-| `template_version` | varchar(40) | `THU_NAM_v2`, `CN_v2` (v1: before the shared template) |
+| `template_version` | varchar(40) | `THU_NAM_v3`, `CN_v3` (v2: before the Alleluias were added around the verse; v1: before the shared template) |
 | `revision` | int | the input revision it was built from |
 | `status` | `succeeded` \| `failed` | check constraint |
 | `file_name` | varchar(255) | `THỨ 5.pptx`, `CN.pptx`, or the name typed in the form |
@@ -162,7 +163,8 @@ Stored on the song, exactly in the shape of the specification (the API uses the 
 - **`presentationSequence`** lists block ids in singing order. Repeats are explicit (the chorus
   after every verse appears every time). The generator follows it exactly and shows every slide of
   each referenced block. A song may start with the chorus. Blocks may exist without being in the
-  sequence (the editor warns about them).
+  sequence (the editor warns about them). It is the song's own order: a week can sing the song in
+  another order without changing the song (section 6, **Thứ tự hát**).
 - On a slide the label is written as in the choir's decks: `1. ` for numbers, `ĐK: ` otherwise,
   repeated on every slide of the block (template option). Choruses are italic (template option).
 
@@ -258,7 +260,7 @@ BẢN NHÁP (only when there are drafts other than the week open)
 ─────────────────────────────────────────────────────────────
 Nhập Lễ    [ search song… ]  → TRỜI CAO · NL-1.03 · Lm. … · ✓ Có dữ liệu trình chiếu
 Đáp Ca     Tham chiếu [ Tv 144 ]   Lời đáp [ multi-line ]
-Alleluia   [ multi-line ]
+Alleluia   [ multi-line: only the verse ]   Trên slide: Alleluia! Alleluia! … Alleluia!
 Dâng Lễ    [ search song… ]
 Hiệp Lễ    1. [ search song… ]  [↑] [↓] [🗑]
            2. [ search song… ]  [↑] [↓] [🗑]
@@ -275,6 +277,10 @@ Hình slide đầu ┌────────16:9 preview───────�
 Đã tự động lưu nháp lúc 13:38.
 ```
 
+- **Alleluia**: only the verse is typed (`Chúa phán: “Nếu ai yêu mến Thầy…”.`). The deck adds
+  "Alleluia! Alleluia!" before it and "Alleluia!" after it, on its first and last line; Alleluias
+  typed at either end (weeks saved before) are not repeated. **Trên slide** under the field shows
+  the slide's text as it will be projected, the word Alleluia in yellow.
 - Fields are always in liturgical order. Nothing about the week (Tuần, Mùa, Năm, Chúa Nhật) is
   asked: the Thursday cover slide keeps an editable placeholder title with a speaker note.
 - **Tạo cho** chooses the deck. **Tên tệp** is filled in with `THỨ 5` or `CN` and follows the
@@ -305,6 +311,14 @@ Hình slide đầu ┌────────16:9 preview───────�
   each place is numbered and can be moved up or down or removed; the decks show them in that
   order, each with its own `HIỆP LỄ: …` heading and the logo slide between them. An empty place
   that was added is reported on its own when generating ("Chọn một bài hát.").
+- **Thứ tự hát** (order sung): under each chosen song with lyrics, its verses and choruses as
+  chips in the order they will be projected, starting from the song's own order ("Theo bài hát").
+  Chips can be dragged, moved with ← →, or removed (×); **+ 1**, **+ 2**, **+ ĐK**… add a verse
+  or the chorus at the end, so a song of 4 verses can be sung `1, 2, ĐK, 3, ĐK`. The order is then
+  marked "Riêng tuần này" and **[ Về thứ tự của bài: … ]** goes back to the song's own. It belongs
+  to the week only (both decks made from it); the song is not changed. **Xem lời từng đoạn** shows
+  the text of each verse to choose from. An order equal to the song's own is not kept, so later
+  changes to the song apply; choosing another song in a place starts from that song's order.
 - **A song without data** can be selected (no crash). It shows "Bài hát này chưa có dữ liệu trình
   chiếu." and, for admins, **[ Nhập dữ liệu PowerPoint ]** and **[ Chỉnh sửa lời trình chiếu ]**
   (open the song's editor in a new tab; coming back refreshes the badge). Generation is blocked
@@ -327,12 +341,16 @@ Hình slide đầu ┌────────16:9 preview───────�
 POST /api/presentations/generate
 {"presentationId": null, "nhapLe": 12, "dapCaTitle": "Tv 144", "dapCaText": "…",
  "alleluiaText": "…", "dangLe": 31, "hiepLe": [40, 52], "ketLe": 7,
+ "sequences": {"dangLe": [["verse_1", "verse_2", "chorus", "verse_3", "chorus"]], "hiepLe": [null, null]},
  "presentationType": "CN", "fileName": "CN Giáng Sinh", "coverImageId": 5}
   1. load the songs once; check the input is complete (a song with lyrics in every section and in
      every Hiệp lễ place, Đáp ca text, Alleluia text) and that the picture still exists → 422 with
      field errors, nothing saved. Hiệp lễ is a list in the order sung (a single id is still
      accepted); a problem with its second song is reported on "hiepLe.1", the third on "hiepLe.2"
-  2. WeeklyContent: slides resolved from each song's sequence
+     `sequences` gives each section's songs, in the same places, the order sung this week (null or
+     missing: the song's own); verses the song no longer has are left out, and an order left
+     empty is a field error (errors.sequenceEmpty)
+  2. WeeklyContent: slides resolved from each song's order this week, or its own sequence
   3. save the input: a new week when presentationId is null, otherwise revision + 1 if it changed
   4. render(content, template, cover_image=picture, title=file name) → bytes, slide count, warnings
      store as presentations/<random>.pptx
@@ -370,8 +388,10 @@ The engine (`render.py`), shared by both templates:
   shrinking to 28 pt only if needed to stay on one line); every saved slide becomes one slide.
   Several Hiệp lễ songs follow each other, each with its own heading, with the separator picture
   between them (`separator_between_songs` in the template; `False` puts them back to back).
-- **Đáp ca**: heading `ĐÁP CA: TV 144`, then the response. **Alleluia**: the text as typed, the
-  word "Alleluia" highlighted in yellow as in the reference.
+- **Đáp ca**: heading `ĐÁP CA: TV 144`, then the response. **Alleluia**: the verse typed between
+  the template's `alleluia_opening` ("Alleluia! Alleluia!") and `alleluia_closing` ("Alleluia!")
+  (`content.framed_alleluia`; Alleluias typed at either end are dropped first), every word
+  "Alleluia" highlighted in yellow as in the reference.
 - **Fitting** (`fit.py`): each text is tried at 80, 78, 76, 74, 72 pt; the largest size at which
   it fits is used. Text that does not fit at 72 pt is split over more slides, at the best place
   (line break, then end of sentence, then comma, then a space); never shrunk further. Song slides
@@ -421,9 +441,8 @@ Read programmatically (XML of every slide, master and theme) and rendered throug
   template with an empty first slide (`cn.py`: `replace(THU_NAM, …, cover=Cover(lines=(), …))`),
   so Đáp ca and Alleluia follow each other and headings are 40 pt.
 - On Sunday all verses are sung (Dâng lễ: 1, ĐK, 2, ĐK, 3, ĐK, 4, ĐK, each 2 slides), while the
-  Thursday deck used only verse 1 of the same song. The generator follows the stored sequence
-  for both; shortening a song for Thursday is done by editing the downloaded file (the
-  specification asks for one stored sequence per song).
+  Thursday deck used only verse 1 of the same song. The song keeps one stored sequence; a week
+  that sings it differently chooses its own order in the form (**Thứ tự hát**, section 6).
 - Text oddities to normalise on import: `ÐK` written with U+00D0 (Icelandic eth),
   non-breaking spaces after labels (`1. `), a second chorus slide without label and without
   italics.
@@ -458,6 +477,7 @@ PresentationTemplate(
     psalm=TextStyle(size=80, min_size=72, color="FFFFFF"),
     alleluia=TextStyle(size=80, min_size=72, color="FFFFFF", char_spacing=-3),
     alleluia_highlight="FFFF00",
+    alleluia_opening="Alleluia! Alleluia!", alleluia_closing="Alleluia!",
     cover=Cover(lines=("THỨ NĂM TUẦN …", "MÙA …", "NĂM …"), style=..., note="…"),
     separator=Separator(image="separator.png", background="FFFFFF"),
     # defaults: 16:9 size, margins, text box insets, chorus_italic, label_on_every_slide
@@ -482,7 +502,9 @@ PresentationTemplate(
 - sequence: 1–60 items, each the id of an existing block; at most 200 slides in total
 - text is cleaned the same way as on import (NFC, spaces, line breaks kept)
 
-**Weekly input**: song ids must exist; Đáp ca reference ≤ 200 characters; Đáp ca and Alleluia
+**Weekly input**: song ids must exist; an order of the week ("Thứ tự hát") is at most 60 block
+ids of at most 40 characters for each song place, and at most 200 slides once resolved; Đáp ca
+reference ≤ 200 characters; Đáp ca and Alleluia
 text ≤ 3,000 characters and 40 lines. The input is saved by the Create buttons, and only once it is
 complete (below).
 

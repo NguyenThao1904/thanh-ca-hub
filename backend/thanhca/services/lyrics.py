@@ -15,7 +15,7 @@ from sqlalchemy.orm import Session
 from .. import audit
 from ..errors import AppError
 from ..location import song_label
-from ..models import Song, User, utcnow
+from ..models import MAX_SEQUENCE, Song, User, utcnow
 from ..presentation.measure import measure_lyrics
 from ..presentation.templates import TEMPLATES
 from ..schemas import LyricsBlockInput, LyricsFit, LyricsFitInput, LyricsInput, SlideFitOut
@@ -27,7 +27,6 @@ MAX_SLIDES_PER_BLOCK = 30
 MAX_SLIDE_CHARS = 1000
 MAX_SLIDE_LINES = 12
 MAX_LABEL = 20
-MAX_SEQUENCE = 60
 MAX_TOTAL_SLIDES = 200
 CHORUS_ID = "chorus"
 VERSE_ID = re.compile(r"verse_[1-9][0-9]{0,2}")

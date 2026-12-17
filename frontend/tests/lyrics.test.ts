@@ -22,20 +22,27 @@ import {
   type LyricsDraft,
 } from "@/lib/lyrics";
 import {
+  alleluiaParts,
   batchKind,
+  chosenOrder,
   deckSettingsFrom,
   draftName,
   emptyValues,
   fieldElementId,
   fieldOrder,
+  framedAlleluia,
   generateInput,
   hasInput,
   isDraft,
   latestFiles,
   moveItem,
   normalized,
+  orderBlocks,
+  orderSlideCount,
+  orderText,
   sameInput,
   snapshotSongs,
+  songOrder,
   songSlot,
   valuesFrom,
   WEEKLY_ROWS,
@@ -251,6 +258,7 @@ function week(generations: Generation[] = [], overrides: Partial<WeeklyPresentat
     dangLe: ref(2),
     hiepLe: [ref(3)],
     ketLe: ref(4),
+    sequences: { nhapLe: [null], dangLe: [null], hiepLe: [null], ketLe: [null] },
     createdAt: "2026-12-10T10:00:00Z",
     updatedAt: "2026-12-10T10:00:00Z",
     createdByName: "Admin",
@@ -275,6 +283,7 @@ describe("weekly form", () => {
       "dangLe",
       "hiepLe",
       "ketLe",
+      "sequences",
     ]);
     expect(weeklyInput(valuesFrom(week()))).toMatchObject({ nhapLe: 1, dangLe: 2, hiepLe: [3], ketLe: 4, dapCaTitle: "TV 144" });
     expect(weeklyInput(emptyValues())).toMatchObject({ nhapLe: null, hiepLe: [null], ketLe: null });
@@ -306,6 +315,70 @@ describe("weekly form", () => {
     expect(moveItem(values.songs.hiepLe, 2, 0).map((slot) => slot.key)).toEqual([keys[2], keys[0], keys[1]]);
     expect(moveItem([1, 2, 3], 0, 1)).toEqual([2, 1, 3]);
     expect(moveItem([1, 2, 3], 2, 3)).toEqual([1, 2, 3]);
+  });
+
+  it("sends the order each song is sung in this week, aligned with its places", () => {
+    const saved = week([], { hiepLe: [ref(3), ref(5)], sequences: { nhapLe: [null], dangLe: [["verse_1", "chorus"]], hiepLe: [null, ["chorus"]], ketLe: [null] } });
+    const values = valuesFrom(saved);
+    expect(values.songs.dangLe[0].sequence).toEqual(["verse_1", "chorus"]);
+    values.songs.hiepLe.push(songSlot());
+    expect(weeklyInput(values).sequences).toEqual({ nhapLe: [null], dangLe: [["verse_1", "chorus"]], hiepLe: [null, ["chorus"], null], ketLe: [null] });
+    // A week saved before orders of their own: every song follows its own.
+    const old = valuesFrom({ ...week(), sequences: undefined } as unknown as WeeklyPresentation);
+    expect(weeklyInput(old).sequences.dangLe).toEqual([null]);
+
+    // Another order is a change of the input; it stays with its song when songs are moved.
+    expect(sameInput(values, saved)).toBe(true);
+    const changed = { ...values, songs: { ...values.songs, dangLe: [{ ...values.songs.dangLe[0], sequence: null }] } };
+    expect(sameInput(changed, saved)).toBe(false);
+    const moved = { ...values, songs: { ...values.songs, hiepLe: moveItem(values.songs.hiepLe, 1, 0) } };
+    expect(weeklyInput(moved).sequences.hiepLe).toEqual([["chorus"], null, null]);
+  });
+
+  it("orders the verses of a song for the week", () => {
+    const blocks = orderBlocks({
+      chorus: { id: "chorus", label: " ", slides: ["c1", "c2"] },
+      verses: [
+        { id: "verse_1", label: "1", slides: ["a1"] },
+        { id: "verse_2", label: "", slides: ["b1"] },
+        { id: "verse_3", label: "3", slides: ["d1"] },
+      ],
+    });
+    // Verses in order, then the chorus; no label: the verse's position, or ĐK.
+    expect(blocks.map((block) => [block.id, block.label, block.chorus])).toEqual([
+      ["verse_1", "1", false],
+      ["verse_2", "#2", false],
+      ["verse_3", "3", false],
+      ["chorus", "ĐK", true],
+    ]);
+    expect(orderBlocks(null)).toEqual([]);
+    const own = ["verse_1", "chorus", "verse_2", "chorus", "verse_3", "chorus"];
+    expect(songOrder(null, blocks, own)).toBe(own);
+    // Verses the song no longer has are left out.
+    expect(songOrder(["verse_1", "verse_9", "chorus"], blocks, own)).toEqual(["verse_1", "chorus"]);
+    expect(songOrder([], blocks, own)).toEqual([]);
+    expect(chosenOrder([...own], own)).toBeNull();
+    expect(chosenOrder(["verse_1", "verse_2", "chorus"], own)).toEqual(["verse_1", "verse_2", "chorus"]);
+    expect(orderText(["verse_1", "verse_2", "chorus", "verse_3", "chorus"], blocks)).toBe("1, #2, ĐK, 3, ĐK");
+    expect(orderSlideCount(["verse_1", "chorus", "chorus"], blocks)).toBe(5);
+  });
+
+  it("frames the Alleluia verse the way the server does", () => {
+    expect(framedAlleluia("Chúa phán: “Nếu ai yêu mến Thầy”.")).toBe("Alleluia! Alleluia! Chúa phán: “Nếu ai yêu mến Thầy”. Alleluia!");
+    // Typed with them, as before they were added: not twice.
+    expect(framedAlleluia(" Alleluia! Alleluia!  Lời tung hô. Alleluia! ")).toBe("Alleluia! Alleluia! Lời tung hô. Alleluia!");
+    expect(framedAlleluia("ALLELUIA, alleluia.\nChúa phán:\n“Nếu ai”.\nAlleluia.")).toBe("Alleluia! Alleluia! Chúa phán:\n“Nếu ai”. Alleluia!");
+    expect(framedAlleluia("Allelúia! Câu. ALLELÚIA")).toBe("Alleluia! Alleluia! Câu. Alleluia!");
+    expect(framedAlleluia("Hãy hát Alleluia mừng Chúa.")).toBe("Alleluia! Alleluia! Hãy hát Alleluia mừng Chúa. Alleluia!");
+    expect(framedAlleluia("Alleluia!")).toBe("Alleluia! Alleluia! Alleluia!");
+    expect(alleluiaParts("Alleluia! Alleluia! Chúa phán")).toEqual([
+      { text: "Alleluia!", alleluia: true },
+      { text: " ", alleluia: false },
+      { text: "Alleluia!", alleluia: true },
+      { text: " Chúa phán", alleluia: false },
+    ]);
+    // Not inside another word.
+    expect(alleluiaParts("Alleluiaxyz")).toEqual([{ text: "Alleluiaxyz", alleluia: false }]);
   });
 
   it("cleans text the way the server does", () => {

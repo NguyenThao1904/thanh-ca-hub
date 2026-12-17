@@ -285,6 +285,8 @@ def _song_slot() -> Mapped[int | None]:
 
 # How many songs the week can have at Hiệp lễ (sung one after the other).
 MAX_HIEP_LE_SONGS = 5
+# The longest order of verses and choruses: a song's own (presentation_sequence) or a week's.
+MAX_SEQUENCE = 60
 
 
 class WeeklyPresentation(Base):
@@ -319,6 +321,10 @@ class WeeklyPresentation(Base):
     # No foreign key: SQLite cannot add one to an existing table without rebuilding it (migration
     # 0005). A picture is only deleted when no week and no file uses it.
     cover_image_id: Mapped[int | None] = mapped_column(BigId, index=True)
+    # The songs sung this week in an order of their own (some verses only, or another order):
+    # {"dang_le": {"31": ["verse_1", "verse_2", "chorus"]}}, by section and song id. A song not
+    # listed follows its presentation_sequence. None when no song has an order of its own.
+    song_sequences: Mapped[dict[str, Any] | None] = mapped_column(OptionalJson)
     created_at: Mapped[datetime] = mapped_column(default=utcnow, index=True)
     updated_at: Mapped[datetime] = mapped_column(default=utcnow)
     created_by: Mapped[int | None] = mapped_column(BigId, ForeignKey("users.id", ondelete="SET NULL"), index=True)
@@ -346,6 +352,10 @@ class WeeklyPresentation(Base):
         """Every song of a section, in the order they are sung (deleted songs left out)."""
         more = (row.song_id for row in self.more_songs if row.section == section)
         return [song_id for song_id in (self.song_id(section), *more) if song_id is not None]
+
+    def song_sequence(self, section: str, song_id: int) -> list[str] | None:
+        """The order a song is sung in this week, if not its own."""
+        return ((self.song_sequences or {}).get(section) or {}).get(str(song_id))
 
 
 class WeeklyPresentationSong(Base):
