@@ -1,20 +1,21 @@
 import { ImagePlus, RefreshCw, Trash2 } from "lucide-react";
 import { useRef, useState } from "react";
 import { api, errorOf } from "@/api/client";
-import type { PresentationImage, PresentationType } from "@/api/types";
+import type { PresentationImage } from "@/api/types";
 import { Button } from "@/components/ui/button";
 import { FieldError } from "@/components/ui/field";
 import { Spinner } from "@/components/ui/spinner";
 import { checkFile, formatBytes, IMAGE_ACCEPT, MAX_IMAGE_BYTES } from "@/lib/files";
 import { useI18n } from "@/lib/i18n/client";
 import { localeTag, type MessageKey } from "@/lib/i18n/config";
-import { COVER_LINES, coverImageUrl } from "@/lib/presentations";
+import { coverImageUrl } from "@/lib/presentations";
 import { prepareImage } from "@/lib/upload";
 
 type CoverPickerProps = {
   /** The id of the main button, focused when the server reports a problem with the picture. */
   id: string;
-  type: PresentationType;
+  /** The text on the first slide (coverLines), shown on the preview; none for the Sunday deck. */
+  lines: string[];
   imageId: number | null;
   onChange: (imageId: number | null) => void;
   /** A problem reported by the server when the deck was generated. */
@@ -27,14 +28,13 @@ type CoverPickerProps = {
  * The first slide's background picture: uploaded at once (the server crops it to 16:9 and keeps
  * it), then used by the next "Tạo PowerPoint". The preview shows the first slide as it will look.
  */
-export function CoverPicker({ id, type, imageId, onChange, error, disabled, onUploadingChange }: CoverPickerProps) {
+export function CoverPicker({ id, lines, imageId, onChange, error, disabled, onUploadingChange }: CoverPickerProps) {
   const { t, locale } = useI18n();
   const input = useRef<HTMLInputElement>(null);
   const [uploading, setUploading] = useState(false);
   const [problem, setProblem] = useState<string | null>(null);
   // A picture the browser could not show (removed from the server since).
   const [missing, setMissing] = useState<number | null>(null);
-  const lines = COVER_LINES[type];
   const shown = imageId !== null && missing !== imageId ? imageId : null;
   const message = problem ?? (error ? t(error) : imageId !== null && missing === imageId ? t("errors.coverImageGone") : null);
   const describedBy = [`${id}-hint`, message ? `${id}-error` : null].filter(Boolean).join(" ");

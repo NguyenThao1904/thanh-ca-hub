@@ -318,6 +318,11 @@ class WeeklyPresentation(Base):
     # None for the usual name) and the first slide's picture. None for weeks saved before drafts.
     presentation_type: Mapped[str | None] = mapped_column(String(10))
     file_name: Mapped[str | None] = mapped_column(String(100))
+    # The week of the liturgical year (presentation/liturgy.py), for the usual file name and the
+    # Thursday title: week 1-34, year A/B/C, season code ("MV"). Each may be left empty.
+    week_number: Mapped[int | None]
+    liturgical_year: Mapped[str | None] = mapped_column(String(1))
+    season: Mapped[str | None] = mapped_column(String(10))
     # No foreign key: SQLite cannot add one to an existing table without rebuilding it (migration
     # 0005). A picture is only deleted when no week and no file uses it.
     cover_image_id: Mapped[int | None] = mapped_column(BigId, index=True)

@@ -9,8 +9,10 @@ included.
 from __future__ import annotations
 
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any
+
+from .liturgy import LiturgicalWeek
 
 
 @dataclass(frozen=True)
@@ -42,6 +44,8 @@ class WeeklyContent:
     psalm_reference: str
     psalm_text: str
     alleluia_text: str
+    # The week chosen in the form, for the first slide's title.
+    week: LiturgicalWeek = field(default_factory=LiturgicalWeek)
 
 
 def resolve_slides(lyrics: dict[str, Any], sequence: list[str]) -> list[LyricSlide]:

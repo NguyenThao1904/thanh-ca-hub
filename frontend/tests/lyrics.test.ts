@@ -25,6 +25,7 @@ import {
   alleluiaParts,
   batchKind,
   chosenOrder,
+  coverLines,
   deckSettingsFrom,
   draftName,
   emptyValues,
@@ -36,10 +37,12 @@ import {
   isDraft,
   latestFiles,
   moveItem,
+  NO_WEEK,
   normalized,
   orderBlocks,
   orderSlideCount,
   orderText,
+  roman,
   sameInput,
   snapshotSongs,
   songOrder,
@@ -49,8 +52,11 @@ import {
   settingsChanged,
   settingsOf,
   unsavedWork,
+  usualFileName,
   warningText,
+  weekCode,
   weeklyInput,
+  withDeck,
   withType,
   type WeeklyValues,
 } from "@/lib/presentations";
@@ -229,10 +235,10 @@ function generation(overrides: Partial<Generation>): Generation {
     presentationId: 7,
     batch: "b1",
     presentationType: "THU_NAM",
-    templateVersion: "THU_NAM_v2",
+    templateVersion: "THU_NAM_v4",
     revision: 1,
     status: "succeeded",
-    fileName: "THỨ 5.pptx",
+    fileName: "Thứ Năm.pptx",
     sizeBytes: 1000,
     slideCount: 20,
     warnings: [],
@@ -267,6 +273,9 @@ function week(generations: Generation[] = [], overrides: Partial<WeeklyPresentat
     presentationType: null,
     fileName: null,
     coverImageId: null,
+    weekNumber: null,
+    liturgicalYear: null,
+    season: null,
     generations,
     ...overrides,
   };
@@ -304,6 +313,9 @@ describe("weekly form", () => {
       "hiepLe.2",
       "ketLe",
       "presentationType",
+      "weekNumber",
+      "liturgicalYear",
+      "season",
       "fileName",
       "coverImageId",
     ]);
@@ -417,21 +429,50 @@ describe("weekly form", () => {
     expect(latestFiles(week([newest[0]])).map((file) => file.id)).toEqual([3]);
   });
 
-  it("names the file after the day chosen until another name is typed", () => {
+  it("names the file after the day and the week until another name is typed", () => {
     const start = deckSettingsFrom(null);
-    expect(start).toEqual({ type: "THU_NAM", fileName: "THỨ 5", coverImageId: null });
-    expect(withType(start, "CN")).toEqual({ type: "CN", fileName: "CN", coverImageId: null });
+    expect(start).toEqual({ type: "THU_NAM", week: NO_WEEK, fileName: "Thứ Năm", coverImageId: null });
+    expect(withType(start, "CN")).toEqual({ type: "CN", week: NO_WEEK, fileName: "CN", coverImageId: null });
     expect(withType({ ...start, fileName: "  " }, "CN").fileName).toBe("CN");
     expect(withType({ ...start, fileName: "Lễ Giáng Sinh" }, "CN").fileName).toBe("Lễ Giáng Sinh");
     // The picture stays when the day changes.
     expect(withType({ ...start, coverImageId: 9 }, "CN").coverImageId).toBe(9);
+
+    // The week, part by part: "Thứ Năm 1B MV".
+    const first = withDeck(start, { week: { number: "1" } });
+    expect(first.fileName).toBe("Thứ Năm 1");
+    const full = withDeck(withDeck(first, { week: { year: "B" } }), { week: { season: "MV" } });
+    expect(full).toMatchObject({ week: { number: "1", year: "B", season: "MV" }, fileName: "Thứ Năm 1B MV" });
+    expect(withType(full, "CN").fileName).toBe("CN 1B MV");
+    expect(withDeck(full, { week: { year: "" } }).fileName).toBe("Thứ Năm 1 MV");
+    // A name of its own stays when the week changes.
+    expect(withDeck({ ...full, fileName: "Lễ Lá" }, { week: { number: "6" } }).fileName).toBe("Lễ Lá");
+    expect(weekCode({ number: "01", year: "", season: "TN" })).toBe("1 TN");
+    expect(usualFileName("CN", { number: "", year: "C", season: "" })).toBe("CN C");
+
+    // The server makes the usual name: an empty one is sent, with the week.
+    const body = generateInput(emptyValues(), full, null);
+    expect(body).toMatchObject({ fileName: "", weekNumber: 1, liturgicalYear: "B", season: "MV", presentationType: "THU_NAM" });
+    expect(generateInput(emptyValues(), { ...full, fileName: " Lễ Lá " }, null).fileName).toBe("Lễ Lá");
+    expect(generateInput(emptyValues(), start, null)).toMatchObject({ weekNumber: null, liturgicalYear: null, season: null });
+  });
+
+  it("fills the Thursday title with the week, in roman numerals", () => {
+    expect([1, 4, 9, 14, 19, 28, 34].map(roman)).toEqual(["I", "IV", "IX", "XIV", "XIX", "XXVIII", "XXXIV"]);
+    expect(coverLines("THU_NAM", { number: "1", year: "B", season: "MV" })).toEqual(["THỨ NĂM TUẦN I", "MÙA VỌNG", "NĂM B"]);
+    expect(coverLines("THU_NAM", NO_WEEK)).toEqual(["THỨ NĂM TUẦN …", "MÙA …", "NĂM …"]);
+    expect(coverLines("THU_NAM", { number: "35", year: "", season: "TN" })).toEqual(["THỨ NĂM TUẦN …", "MÙA THƯỜNG NIÊN", "NĂM …"]);
+    expect(coverLines("CN", { number: "1", year: "B", season: "MV" })).toEqual([]);
   });
 
   it("starts like the week's last file and makes a failed file again with its own settings", () => {
     const last = generation({ id: 3, presentationType: "CN", fileName: "CN Giáng Sinh.pptx", coverImageId: 9 });
     const saved = week([last, generation({ id: 2 })]);
-    expect(deckSettingsFrom(saved)).toEqual({ type: "CN", fileName: "CN Giáng Sinh", coverImageId: 9 });
-    expect(settingsOf(generation({ fileName: "THỨ 5.PPTX" })).fileName).toBe("THỨ 5");
+    expect(deckSettingsFrom(saved)).toEqual({ type: "CN", week: NO_WEEK, fileName: "CN Giáng Sinh", coverImageId: 9 });
+    expect(settingsOf(generation({ fileName: "Thứ Năm 2A TN.PPTX" })).fileName).toBe("Thứ Năm 2A TN");
+    // Made again with the week of the form: its usual name follows it.
+    const again = settingsOf(generation({ fileName: "Thứ Năm 2A TN.pptx" }), { number: "2", year: "A", season: "TN" });
+    expect(generateInput(emptyValues(), again, 7)).toMatchObject({ fileName: "", weekNumber: 2 });
 
     const settings = deckSettingsFrom(saved);
     expect(settingsChanged(settings, settings)).toBe(false);
@@ -439,18 +480,23 @@ describe("weekly form", () => {
     expect(settingsChanged({ ...settings, coverImageId: 10 }, settings)).toBe(true);
     expect(settingsChanged({ ...settings, fileName: "CN Giáng Sinh  " }, settings)).toBe(false);
     expect(settingsChanged({ ...deckSettingsFrom(null), fileName: "Tuần 3" }, deckSettingsFrom(null))).toBe(true);
+    expect(settingsChanged(withDeck(settings, { week: { season: "GS" } }), settings)).toBe(true);
 
     const body = generateInput(valuesFrom(saved), { ...settings, fileName: "  CN 21-12 " }, saved.id);
     expect(body).toMatchObject({ presentationId: 7, presentationType: "CN", fileName: "CN 21-12", coverImageId: 9, nhapLe: 1 });
     expect(body).not.toHaveProperty("types");
   });
 
-  it("opens a draft with the deck it was saved with", () => {
+  it("opens a draft with the deck and the week it was saved with", () => {
     const old = generation({ id: 3, presentationType: "THU_NAM", coverImageId: 2 });
     const draft = week([old], { presentationType: "CN", fileName: "CN Lễ Lá", coverImageId: 4 });
-    expect(deckSettingsFrom(draft)).toEqual({ type: "CN", fileName: "CN Lễ Lá", coverImageId: 4 });
-    // No name of its own: the usual one of its day.
+    expect(deckSettingsFrom(draft)).toEqual({ type: "CN", week: NO_WEEK, fileName: "CN Lễ Lá", coverImageId: 4 });
+    // No name of its own: the usual one of its day and week.
     expect(deckSettingsFrom(week([], { presentationType: "CN" })).fileName).toBe("CN");
+    const dated = week([], { presentationType: "THU_NAM", weekNumber: 3, liturgicalYear: "A", season: "MV" });
+    expect(deckSettingsFrom(dated)).toMatchObject({ week: { number: "3", year: "A", season: "MV" }, fileName: "Thứ Năm 3A MV" });
+    // Saved before the week was part of the name.
+    expect(deckSettingsFrom(week([], { presentationType: "THU_NAM", fileName: "THỨ 5", weekNumber: 3 })).fileName).toBe("Thứ Năm 3");
   });
 
   it("tells when there is work to save as a draft", () => {
@@ -460,14 +506,16 @@ describe("weekly form", () => {
     expect(unsavedWork(emptyValues(), withType(start, "CN"), null)).toBe(false);
     expect(unsavedWork({ ...emptyValues(), dapCaTitle: "TV 22" }, start, null)).toBe(true);
     expect(unsavedWork(emptyValues(), { ...start, coverImageId: 3 }, null)).toBe(true);
+    expect(unsavedWork(emptyValues(), withDeck(start, { week: { number: "2" } }), null)).toBe(true);
 
-    const saved = week([], { presentationType: "THU_NAM" });
+    const saved = week([], { presentationType: "THU_NAM", weekNumber: 2 });
     const values = valuesFrom(saved);
     const settings = deckSettingsFrom(saved);
     expect(unsavedWork(values, settings, saved)).toBe(false);
     expect(unsavedWork({ ...values, songs: { ...values.songs, hiepLe: [...values.songs.hiepLe, songSlot()] } }, settings, saved)).toBe(false);
     expect(unsavedWork(values, withType(settings, "CN"), saved)).toBe(true);
     expect(unsavedWork(values, { ...settings, fileName: "Tuần 3" }, saved)).toBe(true);
+    expect(unsavedWork(values, withDeck(settings, { week: { number: "3" } }), saved)).toBe(true);
     expect(unsavedWork({ ...values, alleluiaText: "Alleluia." }, settings, saved)).toBe(true);
   });
 
@@ -476,9 +524,12 @@ describe("weekly form", () => {
     expect(isDraft(week([generation({})]))).toBe(false);
     expect(isDraft(week([generation({ current: false })]))).toBe(true);
     expect(isDraft(week([generation({ status: "failed" })]))).toBe(true);
-    expect(draftName({ fileName: null })).toBeNull();
-    expect(draftName({ fileName: "THỨ 5" })).toBeNull();
-    expect(draftName({ fileName: "CN Lễ Lá" })).toBe("CN Lễ Lá");
+    const listed = { presentationType: "THU_NAM" as const, fileName: null, weekNumber: null, liturgicalYear: null, season: null };
+    expect(draftName(listed)).toBeNull();
+    expect(draftName({ ...listed, fileName: "THỨ 5" })).toBeNull();
+    expect(draftName({ ...listed, fileName: "Thứ Năm" })).toBeNull();
+    expect(draftName({ ...listed, presentationType: "CN", fileName: "CN Lễ Lá" })).toBe("CN Lễ Lá");
+    expect(draftName({ ...listed, weekNumber: 1, liturgicalYear: "B", season: "MV" })).toBe("Thứ Năm 1B MV");
   });
 
   it("reads the songs of a batch, also from files made before several Hiệp Lễ songs", () => {

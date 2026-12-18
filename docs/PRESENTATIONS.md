@@ -1,20 +1,21 @@
 # Weekly PowerPoint decks: analysis and design
 
-The choir projects two decks every week: **THỨ 5.pptx** (Thursday Mass) and **CN.pptx**
-(Sunday Mass). Until now they were assembled by hand by copying slides out of one old PowerPoint
+The choir projects two decks every week: **Thứ Năm 1B MV.pptx** (Thursday Mass) and
+**CN 1B MV.pptx** (Sunday Mass), named after the week of the liturgical year. Until now they were assembled by hand by copying slides out of one old PowerPoint
 file per song. This feature moves the lyrics into the database once, and then builds either deck
-from a short weekly form. The two decks are the same except their first slide.
+from a short weekly form. The two decks are the same except their first slide and a separator
+before Alleluia on Sunday.
 
 ```
 Old one-song .pptx ──(once per song: import, review, confirm)──► lyrics in the database
                                                                        │
 Weekly form (4 songs + Đáp ca + Alleluia) ──────────────────────────────┤
                                                                        ▼
-                       + Thứ Năm or Chúa Nhật, file name, optional first-slide picture
+        + Thứ Năm or Chúa Nhật, week (Tuần, Năm, Mùa), file name, optional first-slide picture
                                                                        ▼
                                              one shared rendering engine
-                                               ├─ template "Thứ 5" ──► THỨ 5.pptx (or the name typed)
-                                               └─ template "CN"    ──► CN.pptx
+                                               ├─ template "Thứ Năm" ──► Thứ Năm 1B MV.pptx (or the name typed)
+                                               └─ template "CN"      ──► CN 1B MV.pptx
 ```
 
 The old files are read **once**, at import time. The weekly generator never opens them: the
@@ -87,7 +88,8 @@ may be incomplete (any song slot or text empty); it is checked when a deck is ma
 | `alleluia_text` | text | as typed |
 | `revision` | int | +1 on every change; tells which generated files match the current input |
 | `presentation_type` | `THU_NAM` \| `CN`, nullable | the deck last made or saved with the draft (check constraint); null for weeks saved before drafts |
-| `file_name` | varchar(100), nullable | its file name without `.pptx`; null for the usual name |
+| `file_name` | varchar(100), nullable | its file name without `.pptx`; null for the usual name (the day and the week: `Thứ Năm 1B MV`) |
+| `week_number`, `liturgical_year`, `season` | int (1–34), varchar(1) (`A`/`B`/`C`), varchar(10) (`MV`, `GS`, `MC`, `PS`, `TN`), all nullable | the week of the liturgical year the deck is for: the usual file name and the Thursday title. Kept with the deck (a change is not a new revision). Added by migration `0008_liturgical_week` |
 | `song_sequences` | JSON, nullable | songs sung in an order of their own this week ("Thứ tự hát"): `{"dang_le": {"31": ["verse_1", "verse_2", "chorus", "verse_3", "chorus"]}}`, by section and song id, so an order follows its song when songs are moved. A song not listed follows its own `presentation_sequence`; null when none has an order of its own. Added by migration `0007_song_sequences` |
 | `cover_image_id` | int, nullable, indexed | its first-slide picture. No foreign key: SQLite cannot add one to an existing table without rebuilding it, which would delete the rows referring to the week (migration `0005_presentation_drafts`); pictures are only deleted when no week and no file uses them |
 | `created_at/by`, `updated_at/by` | | like songs |
@@ -112,10 +114,10 @@ this table.
 | `presentation_id` | FK → weekly_presentations, `ON DELETE CASCADE` | |
 | `batch` | char(32) | one per click (files made before one deck per click may share one: "Tạo cả 2") |
 | `presentation_type` | `THU_NAM` \| `CN` | check constraint |
-| `template_version` | varchar(40) | `THU_NAM_v3`, `CN_v3` (v2: before the Alleluias were added around the verse; v1: before the shared template) |
+| `template_version` | varchar(40) | `THU_NAM_v4`, `CN_v4` (v3: before the week filled the Thursday title and the Sunday separator before Alleluia; v2: before the Alleluias were added around the verse; v1: before the shared template) |
 | `revision` | int | the input revision it was built from |
 | `status` | `succeeded` \| `failed` | check constraint |
-| `file_name` | varchar(255) | `THỨ 5.pptx`, `CN.pptx`, or the name typed in the form |
+| `file_name` | varchar(255) | `Thứ Năm 1B MV.pptx`, `CN 1B MV.pptx` (`Thứ Năm.pptx`, `CN.pptx` without a week), or the name typed in the form |
 | `cover_image_id` | FK → presentation_images, `ON DELETE SET NULL`, nullable | the first slide's background picture |
 | `storage_key` | varchar(100), unique, nullable | `presentations/<random>.pptx`; null when failed |
 | `size_bytes`, `slide_count` | int, nullable | |
@@ -267,9 +269,11 @@ Hiệp Lễ    1. [ search song… ]  [↑] [↓] [🗑]
            [ + Thêm bài hát ]
 Kết Lễ     [ search song… ]
 ─────────────────────────────────────────────────────────────
-TỆP POWERPOINT
-Tạo cho        (•) Thứ Năm  · slide đầu có tiêu đề tuần    ( ) Chúa Nhật · slide đầu để trống
-Tên tệp        [ THỨ 5           ].pptx
+TỆP SẼ TẠO
+Tạo cho        (•) Thứ Năm  · slide đầu có tiêu đề tuần    ( ) Chúa Nhật · slide đầu để trống,
+                                                               slide ngăn cách trước Alleluia
+Tuần lễ        Tuần [ 1 ]   Năm [ B ▾ ]   Mùa [ MV – Mùa Vọng ▾ ]
+Tên tệp        [ Thứ Năm 1B MV   ].pptx
 Hình slide đầu ┌────────16:9 preview────────┐  [ Chọn hình ] / [ Đổi hình ] [ Bỏ hình ]
                └────────────────────────────┘
 
@@ -281,17 +285,24 @@ Hình slide đầu ┌────────16:9 preview───────�
   "Alleluia! Alleluia!" before it and "Alleluia!" after it, on its first and last line; Alleluias
   typed at either end (weeks saved before) are not repeated. **Trên slide** under the field shows
   the slide's text as it will be projected, the word Alleluia in yellow.
-- Fields are always in liturgical order. Nothing about the week (Tuần, Mùa, Năm, Chúa Nhật) is
-  asked: the Thursday cover slide keeps an editable placeholder title with a speaker note.
-- **Tạo cho** chooses the deck. **Tên tệp** is filled in with `THỨ 5` or `CN` and follows the
-  choice until the admin types another name; the server cleans it (characters Windows refuses
-  become `-`, `.pptx` is added, empty means the usual name, 100 characters at most).
+- Fields are always in liturgical order.
+- **Tạo cho** chooses the deck. **Tuần lễ** (optional, each part on its own): the week number
+  (1–34, else `errors.weekNumber`), the year (A, B, C) and the season (MV Mùa Vọng, GS Mùa Giáng
+  Sinh, MC Mùa Chay, PS Mùa Phục Sinh, TN Mùa Thường Niên). They fill the Thursday title
+  (`THỨ NĂM TUẦN I / MÙA VỌNG / NĂM B`, the week in roman numerals); a part not given is `…` on
+  the slide, and the speaker note asks to type it in PowerPoint (no note once all are given).
+- **Tên tệp** is made from the day and the week, the parts given only: `Thứ Năm 1B MV`,
+  `CN 1B MV`, `Thứ Năm 28 TN`, `Thứ Năm` without a week. It follows the day and the week until
+  the admin types another name (**Dùng tên tự động** goes back to it). The form sends an empty name
+  for the usual one and the server makes it; a name typed is cleaned (characters Windows refuses
+  become `-`, `.pptx` is added, 100 characters at most).
 - **Hình slide đầu** (optional): JPG, PNG or WEBP up to 20 MB, uploaded at once. The server turns
   it upright, crops its middle to 16:9, scales it to 2560 px wide at most and keeps it as JPEG;
   the preview shows the first slide as it will look (the Thursday title over the picture, or the
   picture alone for Sunday). The picture stays when the day is changed.
-- A saved week opens with the deck it was last made or saved with (day, name, picture; for a week
-  saved before drafts, those of its last file).
+- A saved week opens with the deck it was last made or saved with (day, week, name, picture; for
+  a week saved before drafts, those of its last file). Names saved before the week was part of
+  them (`THỨ 5`) count as the usual name.
 - **Lưu nháp** saves the week as it is, complete or not, with the deck set up, and builds nothing
   (empty places are not kept). A new week gets its address (`/presentations/:id`) and the form
   goes on as it was. The form also saves the draft **on its own**: when the admin goes to another
@@ -342,7 +353,8 @@ POST /api/presentations/generate
 {"presentationId": null, "nhapLe": 12, "dapCaTitle": "Tv 144", "dapCaText": "…",
  "alleluiaText": "…", "dangLe": 31, "hiepLe": [40, 52], "ketLe": 7,
  "sequences": {"dangLe": [["verse_1", "verse_2", "chorus", "verse_3", "chorus"]], "hiepLe": [null, null]},
- "presentationType": "CN", "fileName": "CN Giáng Sinh", "coverImageId": 5}
+ "presentationType": "CN", "weekNumber": 1, "liturgicalYear": "B", "season": "MV",
+ "fileName": "", "coverImageId": 5}
   1. load the songs once; check the input is complete (a song with lyrics in every section and in
      every Hiệp lễ place, Đáp ca text, Alleluia text) and that the picture still exists → 422 with
      field errors, nothing saved. Hiệp lễ is a list in the order sung (a single id is still
@@ -352,7 +364,8 @@ POST /api/presentations/generate
      empty is a field error (errors.sequenceEmpty)
   2. WeeklyContent: slides resolved from each song's order this week, or its own sequence
   3. save the input: a new week when presentationId is null, otherwise revision + 1 if it changed
-  4. render(content, template, cover_image=picture, title=file name) → bytes, slide count, warnings
+  4. file name: the one typed, or the day and the week (`CN 1B MV.pptx`)
+     render(content with the week, template, cover_image=picture, title=file name) → bytes, slide count, warnings
      store as presentations/<random>.pptx
      record a generation row (succeeded, or failed with the error, ready for Thử lại)
   5. commit; return the week with all its files, newest first
@@ -380,7 +393,10 @@ The engine (`render.py`), shared by both templates:
   look right; only the Blank layout is kept. Document properties are reset (no personal data).
 - Walks the template's **structure** (`cover, nhap_le, separator, dap_ca, alleluia, …`) and
   creates slides for each item.
-- **Cover**: the template's lines (none for CN) and speaker note (none for CN). A picture chosen
+- **Cover**: the template's lines (none for CN) with the week filled in (`{week}` in roman
+  numerals, `{season}`, `{year}`; `…` for a part not given), at the largest size from 80 pt down
+  to 60 pt where each stays on one line, and the speaker note while a part is missing (none for
+  CN). A picture chosen
   in the form becomes the slide's own background (PowerPoint's Format Background → Picture fill,
   stretched; it is already 16:9), so the text stays editable on top and the picture can be changed
   in PowerPoint like any background.
@@ -427,7 +443,9 @@ Read programmatically (XML of every slide, master and theme) and rendered throug
 - **No separator between Đáp ca and Alleluia.**
 - Headings vary between 28 and 40 pt by hand; the template uses 40 pt and shrinks only when a
   long title would need a second line.
-- Since `THU_NAM_v2` the file is called `THỨ 5.pptx` (it was `THỨ NĂM.pptx`).
+- Since `THU_NAM_v2` the file is called `THỨ 5.pptx` (it was `THỨ NĂM.pptx`); since `THU_NAM_v4`
+  it is named after the week like the reference (`Thứ Năm 1B MV.pptx`), and the cover lines are
+  filled from the week given in the form.
 
 ## 9. Analysis of the CN reference ("CN 1B MV (15h).pptx")
 
@@ -438,8 +456,9 @@ Read programmatically (XML of every slide, master and theme) and rendered throug
   week's picture can be uploaded in the form and becomes its background.
 - The reference also has a separator between Đáp ca and Alleluia and smaller headings (36, 32,
   25 pt). Since `CN_v2` the choir uses one layout for both days: the CN template is the Thursday
-  template with an empty first slide (`cn.py`: `replace(THU_NAM, …, cover=Cover(lines=(), …))`),
-  so Đáp ca and Alleluia follow each other and headings are 40 pt.
+  template with an empty first slide (`cn.py`: `replace(THU_NAM, …, cover=Cover(lines=(), …))`)
+  and 40 pt headings. Since `CN_v4` the separator between Đáp ca and Alleluia is back on Sunday
+  (`_separator_before_alleluia` in `cn.py`); on Thursday they still follow each other.
 - On Sunday all verses are sung (Dâng lễ: 1, ĐK, 2, ĐK, 3, ĐK, 4, ĐK, each 2 slides), while the
   Thursday deck used only verse 1 of the same song. The song keeps one stored sequence; a week
   that sings it differently chooses its own order in the form (**Thứ tự hát**, section 6).
@@ -468,7 +487,7 @@ read by the one engine:
 
 ```python
 PresentationTemplate(
-    id="THU_NAM", version="THU_NAM_v2", file_name="THỨ 5.pptx", title="THỨ 5",
+    id="THU_NAM", version="THU_NAM_v4", day_name="Thứ Năm", title="Thứ Năm",
     structure=(COVER, "nhap_le", SEPARATOR, "dap_ca", "alleluia", SEPARATOR,
                "dang_le", SEPARATOR, "hiep_le", SEPARATOR, "ket_le"),
     background="002060",
@@ -478,16 +497,18 @@ PresentationTemplate(
     alleluia=TextStyle(size=80, min_size=72, color="FFFFFF", char_spacing=-3),
     alleluia_highlight="FFFF00",
     alleluia_opening="Alleluia! Alleluia!", alleluia_closing="Alleluia!",
-    cover=Cover(lines=("THỨ NĂM TUẦN …", "MÙA …", "NĂM …"), style=..., note="…"),
+    cover=Cover(lines=("THỨ NĂM TUẦN {week}", "{season}", "NĂM {year}"), style=..., note="…"),
     separator=Separator(image="separator.png", background="FFFFFF"),
     # defaults: 16:9 size, margins, text box insets, chorus_italic, label_on_every_slide
 )
 ```
 
-- `cn.py` is `THU_NAM` with another id, version, file name and an empty cover, so a change to
-  the Thursday template applies to both days.
+- `day_name` starts the usual file name, followed by the week (`liturgy.py`: seasons, roman
+  numerals, `deck_name`).
+- `cn.py` is `THU_NAM` with another id, version, day name, an empty cover and a separator before
+  Alleluia, so a change to the Thursday template applies to both days.
 - Changing a colour, size, the section order or where separators go is a one-line change in the
-  template file. A visual change bumps the version (`THU_NAM_v3`); every generated file records
+  template file. A visual change bumps the version (`THU_NAM_v4`); every generated file records
   the version that produced it.
 - The separator picture is `assets/separator.png`; a file with the same name in
   `DATA_DIR/presentation/` replaces it without a code change (the logo changes with the pastoral
@@ -559,6 +580,9 @@ characters are dropped, a final `.pptx` is ignored, Windows device names (`CON`,
 Later: one flow for both days (`THU_NAM_v2`, `CN_v2`: one deck per click, a file name, a
 first-slide picture); the ZIP of both decks was removed with it.
 
-Not built (as specified): liturgical calendar, automatic Thursday/Sunday titles, AI covers,
+Later still: the week of the liturgical year typed in the form (`THU_NAM_v4`, `CN_v4`): the file
+names and the Thursday title; a separator before Alleluia on Sunday.
+
+Not built (as specified): liturgical calendar (the week is typed, not computed), AI covers,
 playlists, AI verse selection, OCR from PDF, automatic lyric rewriting, a visual template editor,
 version control of decks.

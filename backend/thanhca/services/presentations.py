@@ -15,6 +15,7 @@ import io
 import logging
 import secrets
 from collections.abc import Iterable
+from dataclasses import replace
 from datetime import datetime
 from functools import partial
 from pathlib import Path
@@ -40,6 +41,7 @@ from ..models import (
 )
 from ..presentation.content import SongContent, WeeklyContent, resolve_slides
 from ..presentation.images import CoverImageError, prepare_cover_image
+from ..presentation.liturgy import LiturgicalWeek, deck_name
 from ..presentation.render import bundled_asset, render_presentation
 from ..presentation.templates import get_template
 from ..presentation.templates.base import SONG_SECTIONS
@@ -178,6 +180,9 @@ def presentation_out(db: Session, presentation: WeeklyPresentation) -> WeeklyPre
         presentation_type=presentation.presentation_type,  # type: ignore[arg-type]
         file_name=presentation.file_name,
         cover_image_id=presentation.cover_image_id,
+        week_number=presentation.week_number,
+        liturgical_year=presentation.liturgical_year,
+        season=presentation.season,
         generations=[generation_out(generation, presentation.revision) for generation in presentation.generations],
     )
 
@@ -336,12 +341,20 @@ def _week_columns(values: WeeklyInput, songs: SectionSongs) -> tuple[dict[str, A
 
 
 def _deck_columns(body: GenerateInput, cover: PresentationImage | None) -> dict[str, Any]:
-    """The deck kept with the week: the one just made, or the one set up in a draft."""
+    """The deck kept with the week: the one just made, or the one set up in a draft, with the week
+    of the liturgical year it is for."""
     return {
         "presentation_type": body.presentation_type,
         "file_name": body.file_name,
         "cover_image_id": cover.id if cover else None,
+        "week_number": body.week_number,
+        "liturgical_year": body.liturgical_year,
+        "season": body.season,
     }
+
+
+def _week(body: GenerateInput) -> LiturgicalWeek:
+    return LiturgicalWeek(body.week_number, body.liturgical_year, body.season)
 
 
 def _cover(db: Session, image_id: int | None, errors: dict[str, str]) -> PresentationImage | None:
@@ -424,6 +437,7 @@ def _snapshot(values: WeeklyInput, songs: SectionSongs) -> dict[str, Any]:
         "dapCaTitle": values.dap_ca_title or "",
         "dapCaText": values.dap_ca_text,
         "alleluiaText": values.alleluia_text,
+        **({"week": _week(values).code()} if isinstance(values, GenerateInput) and _week(values).code() else {}),
     }
 
 
@@ -431,8 +445,9 @@ def _titles(songs: SectionSongs) -> str:
     return " · ".join(song.title for section in SONG_SECTIONS for song in songs.get(section, []) if song is not None)
 
 
-def _deck_name(body: GenerateInput, template_file_name: str) -> str:
-    return f"{body.file_name or Path(template_file_name).stem}.pptx"
+def _deck_name(body: GenerateInput, day_name: str) -> str:
+    """The name typed in the form, or the usual one: the day and the week ("Thứ Năm 1B MV")."""
+    return f"{body.file_name or deck_name(day_name, _week(body))}.pptx"
 
 
 def generate(db: Session, storage: Storage, settings: Settings, actor: User, body: GenerateInput) -> WeeklyPresentation:
@@ -440,11 +455,11 @@ def generate(db: Session, storage: Storage, settings: Settings, actor: User, bod
     errors: dict[str, str] = {}
     cover = _cover(db, body.cover_image_id, errors)
     songs = _songs(db, body)
-    content = weekly_content(body, songs, errors)
+    content = replace(weekly_content(body, songs, errors), week=_week(body))
     columns, more = _week_columns(body, songs)
     presentation, _ = _save_week(db, actor, body.presentation_id, columns, more, _deck_columns(body, cover))
     template = get_template(body.presentation_type)
-    file_name = _deck_name(body, template.file_name)
+    file_name = _deck_name(body, template.day_name)
     generation = PresentationGeneration(
         presentation_id=presentation.id,
         batch=secrets.token_hex(16),
@@ -570,6 +585,9 @@ def drafts(db: Session) -> PresentationDrafts:
                 updated_by_name=week.updater.display_name if week.updater else None,
                 presentation_type=week.presentation_type,  # type: ignore[arg-type]
                 file_name=week.file_name,
+                week_number=week.week_number,
+                liturgical_year=week.liturgical_year,
+                season=week.season,
                 songs=[
                     refs[song_id].title
                     for section in SONG_SECTIONS

@@ -199,6 +199,22 @@ export type PresentationImport = {
 
 export type PresentationType = "THU_NAM" | "CN";
 
+/** The seasons by the code used in the choir's file names (SEASONS in presentation/liturgy.py). */
+export type Season = "MV" | "GS" | "MC" | "PS" | "TN";
+
+/** The year of the liturgical cycle. */
+export type LiturgicalYear = "A" | "B" | "C";
+
+/**
+ * The week of the liturgical year a deck is for, each part optional: the week number (1–34), the
+ * year and the season. They make the usual file name ("Thứ Năm 1B MV") and the Thursday title.
+ */
+export type LiturgicalWeekFields = {
+  weekNumber: number | null;
+  liturgicalYear: LiturgicalYear | null;
+  season: Season | null;
+};
+
 export type SongSection = "nhapLe" | "dangLe" | "hiepLe" | "ketLe";
 
 export type SongRef = { id: number; title: string; location: string; composer: string | null; hasLyrics: boolean };
@@ -227,14 +243,15 @@ export type WeeklyInput = {
  * One click on "Tạo PowerPoint": the week's input and the one deck to build from it. "Lưu nháp"
  * sends the same, and the server keeps it as it is (empty places left out, nothing built).
  */
-export type GenerateInput = WeeklyInput & {
-  presentationId: number | null;
-  presentationType: PresentationType;
-  /** Without ".pptx"; empty for the deck's usual name ("THỨ 5", "CN"). */
-  fileName: string;
-  /** A picture uploaded to /api/presentation-images, as the first slide's background. */
-  coverImageId: number | null;
-};
+export type GenerateInput = WeeklyInput &
+  LiturgicalWeekFields & {
+    presentationId: number | null;
+    presentationType: PresentationType;
+    /** Without ".pptx"; empty for the deck's usual name: the day and the week ("Thứ Năm 1B MV"). */
+    fileName: string;
+    /** A picture uploaded to /api/presentation-images, as the first slide's background. */
+    coverImageId: number | null;
+  };
 
 /** A picture for the first slide, already cropped to 16:9 by the server. */
 export type PresentationImage = { id: number; fileName: string; width: number; height: number; sizeBytes: number };
@@ -260,7 +277,7 @@ export type Generation = {
   current: boolean;
 };
 
-export type WeeklyPresentation = {
+export type WeeklyPresentation = LiturgicalWeekFields & {
   id: number;
   revision: number;
   nhapLe: SongRef | null;
@@ -279,7 +296,8 @@ export type WeeklyPresentation = {
   updatedByName: string | null;
   /**
    * The deck last made or saved with the draft: the day, the file name (without ".pptx"; null for
-   * the usual name) and the first slide's picture. Null for weeks saved before drafts.
+   * the usual name) and the first slide's picture. Null for weeks saved before drafts. The week
+   * of the liturgical year (above) is kept with them.
    */
   presentationType: PresentationType | null;
   fileName: string | null;
@@ -289,7 +307,7 @@ export type WeeklyPresentation = {
 };
 
 /** A week whose input, as saved, has no PowerPoint file yet (or changed since its files). */
-export type PresentationDraft = {
+export type PresentationDraft = LiturgicalWeekFields & {
   id: number;
   updatedAt: string;
   updatedByName: string | null;
@@ -316,6 +334,8 @@ export type GenerationInputs = {
   dapCaTitle?: string;
   dapCaText?: string;
   alleluiaText?: string;
+  /** The week of the liturgical year, as in the file names ("1B MV"), when one was given. */
+  week?: string;
 };
 
 /** The files of one click ("Tạo slide thứ 5", "Tạo slide CN" or "Tạo cả 2"). */

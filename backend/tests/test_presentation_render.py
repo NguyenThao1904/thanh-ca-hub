@@ -184,21 +184,27 @@ def test_several_hiep_le_songs_follow_each_other_with_the_logo_between(template)
     assert [is_separator(prs.slides[start - 1]) for start in starts] == [True, False, False]
 
 
-def test_thursday_and_sunday_differ_only_in_the_first_slide():
+def test_sunday_differs_by_its_first_slide_and_a_separator_before_alleluia():
     thu_nam, cn = get_template("THU_NAM"), get_template("CN")
-    assert (thu_nam.file_name, cn.file_name) == ("THỨ 5.pptx", "CN.pptx")
-    assert (thu_nam.version, cn.version) == ("THU_NAM_v3", "CN_v3")
+    assert (thu_nam.day_name, cn.day_name) == ("Thứ Năm", "CN")
+    assert (thu_nam.version, cn.version) == ("THU_NAM_v4", "CN_v4")
     assert cn.cover.lines == () and cn.cover.note == ""
     assert thu_nam.cover.lines and thu_nam.cover.note
-    different = {"id", "version", "file_name", "title", "cover"}
+    # Thursday: Đáp ca and Alleluia follow each other; Sunday: the logo between them.
+    assert thu_nam.structure[3:5] == ("dap_ca", "alleluia")
+    assert cn.structure[3:6] == ("dap_ca", SEPARATOR, "alleluia")
+    different = {"id", "version", "day_name", "title", "cover", "structure"}
     for field in dataclasses.fields(thu_nam):
         if field.name not in different:
             assert getattr(thu_nam, field.name) == getattr(cn, field.name), field.name
 
     thu_nam_deck = Presentation(io.BytesIO(render_presentation(week(), thu_nam).data))
     cn_deck = Presentation(io.BytesIO(render_presentation(week(), cn).data))
-    assert texts(cn_deck)[1:] == texts(thu_nam_deck)[1:]
-    assert texts(thu_nam_deck)[0] == "THỨ NĂM TUẦN …\nMÙA …\nNĂM …"
+    thursday, sunday = texts(thu_nam_deck), texts(cn_deck)
+    alleluia = next(index for index, text in enumerate(thursday) if text.startswith("Alleluia!"))
+    assert sunday[1:] == [*thursday[1:alleluia], "", *thursday[alleluia:]]
+    assert sunday[alleluia] == ""  # the separator picture
+    assert thursday[0] == "THỨ NĂM TUẦN …\nMÙA …\nNĂM …"
     assert len(cn_deck.slides[0].shapes) == 0
     assert not cn_deck.slides[0].has_notes_slide
 
@@ -376,13 +382,13 @@ def test_the_file_has_no_personal_data_or_leftovers():
     assert not any("thumbnail" in name or "printerSettings" in name for name in names)
     assert len([name for name in names if name.startswith("ppt/slideLayouts/slideLayout")]) == 1
     assert "<dc:creator>Thánh Ca Hub</dc:creator>" in core
-    assert "<cp:keywords>THU_NAM_v3</cp:keywords>" in core
+    assert "<cp:keywords>THU_NAM_v4</cp:keywords>" in core
     assert "<PresentationFormat>Widescreen</PresentationFormat>" in app
 
     prs = Presentation(io.BytesIO(data))
     master = prs.slide_master
     assert str(master.background.fill.fore_color.rgb) == "002060"
-    assert prs.slides[0].notes_slide.notes_text_frame.text.startswith("Sửa tiêu đề tuần")
+    assert prs.slides[0].notes_slide.notes_text_frame.text.startswith("Điền phần còn thiếu")
 
 
 # --- Hints for the lyrics editor ------------------------------------------------------------

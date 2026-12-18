@@ -89,12 +89,14 @@ class Box:
 
 @dataclass(frozen=True)
 class Cover:
-    """The first slide: lines of text edited by hand in PowerPoint every week (none for an empty
-    slide), over the picture uploaded for it, if any."""
+    """The first slide: lines of text (none for an empty slide), over the picture uploaded for it,
+    if any. "{week}", "{season}" and "{year}" in a line are filled from the week chosen in the
+    form ("I", "MÙA VỌNG", "B"; "…" for a part not given, to be typed in PowerPoint)."""
 
     lines: tuple[str, ...]
     style: TextStyle
-    # Speaker note on the cover slide (not projected), reminding to edit the title ("" for none).
+    # Speaker note on the cover slide (not projected) while a part of the title is missing,
+    # reminding to type it ("" for none).
     note: str
 
 
@@ -110,8 +112,9 @@ class Separator:
 class PresentationTemplate:
     id: Literal["THU_NAM", "CN"]
     version: str
-    # Name of the generated file and the document title stored in it.
-    file_name: str
+    # The start of the usual file name, followed by the week ("Thứ Năm 1B MV"; liturgy.deck_name).
+    day_name: str
+    # The document title stored in the file when none is given.
     title: str
     structure: tuple[StructureItem, ...]
     background: str

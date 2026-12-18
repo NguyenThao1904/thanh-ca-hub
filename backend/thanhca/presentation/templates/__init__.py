@@ -1,4 +1,4 @@
-"""The two weekly templates. To change a template, edit its file and raise its version (THU_NAM_v3 ...)."""
+"""The two weekly templates. To change a template, edit its file and raise its version (THU_NAM_v4 ...)."""
 
 from __future__ import annotations
 

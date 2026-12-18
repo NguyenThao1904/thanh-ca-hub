@@ -1,14 +1,17 @@
 // The weekly "Tạo PowerPoint" form: its fields (always in the order of the Mass), the deck to make
-// (Thứ Năm or Chúa Nhật, its file name and first-slide picture), its drafts and the files generated
-// from it. The server checks the input again and builds the decks.
+// (Thứ Năm or Chúa Nhật, the week of the liturgical year, its file name and first-slide picture),
+// its drafts and the files generated from it. The server checks the input again and builds the decks.
 
 import type {
   GenerateInput,
   Generation,
   GenerationBatch,
+  LiturgicalWeekFields,
+  LiturgicalYear,
   PresentationDraft,
   PresentationType,
   PresentationWarning,
+  Season,
   SnapshotSong,
   SongListItem,
   SongLyrics,
@@ -22,13 +25,92 @@ import type { MessageKey, Translate } from "@/lib/i18n/config";
 
 export const PRESENTATION_TYPES: PresentationType[] = ["THU_NAM", "CN"];
 
-/** The name each deck gets unless the admin types another (the templates' file_name on the server). */
-export const DEFAULT_FILE_NAMES: Record<PresentationType, string> = { THU_NAM: "THỨ 5", CN: "CN" };
+/** The start of each deck's usual file name, before the week (day_name of the templates on the server). */
+export const DAY_NAMES: Record<PresentationType, string> = { THU_NAM: "Thứ Năm", CN: "CN" };
 
-/** The text on the first slide of the Thursday deck (templates/thu_nam.py); the Sunday one has none. */
-export const COVER_LINES: Record<PresentationType, string[]> = { THU_NAM: ["THỨ NĂM TUẦN …", "MÙA …", "NĂM …"], CN: [] };
+/** The usual names before the week was part of them, kept by weeks saved then. */
+const OLD_DAY_NAMES = ["THỨ 5"];
 
 export const MAX_FILE_NAME_LENGTH = 100;
+
+// --- The week of the liturgical year ("Tuần lễ") ---------------------------------------------
+
+/** As on the slides, in Vietnamese whatever the language of the app (SEASONS in liturgy.py). */
+export const SEASONS: Record<Season, string> = {
+  MV: "Mùa Vọng",
+  GS: "Mùa Giáng Sinh",
+  MC: "Mùa Chay",
+  PS: "Mùa Phục Sinh",
+  TN: "Mùa Thường Niên",
+};
+export const SEASON_CODES = Object.keys(SEASONS) as Season[];
+export const LITURGICAL_YEARS: LiturgicalYear[] = ["A", "B", "C"];
+/** Thường Niên has 34 weeks; the other seasons fewer. */
+export const MAX_WEEK = 34;
+/** Shown on the first slide for a part not given, to be typed in PowerPoint. */
+const MISSING = "…";
+
+/** The week as the form holds it: the number as typed (digits), each part "" when not given. */
+export type LiturgicalWeek = { number: string; year: LiturgicalYear | ""; season: Season | "" };
+
+export const NO_WEEK: LiturgicalWeek = { number: "", year: "", season: "" };
+
+/** The week number typed, if it is one the server takes (1–34). */
+export function weekNumber(week: LiturgicalWeek): number | null {
+  const number = Number(week.number);
+  return week.number !== "" && Number.isInteger(number) && number >= 1 && number <= MAX_WEEK ? number : null;
+}
+
+/** 1 → "I", 4 → "IV", 34 → "XXXIV" (roman() on the server). */
+export function roman(number: number): string {
+  let rest = number;
+  let result = "";
+  for (const [value, letters] of [[10, "X"], [9, "IX"], [5, "V"], [4, "IV"], [1, "I"]] as const) {
+    result += letters.repeat(Math.floor(rest / value));
+    rest %= value;
+  }
+  return result;
+}
+
+/** As in the choir's file names, the parts given only: "1B MV", "1B", "MV". */
+export function weekCode(week: LiturgicalWeek): string {
+  const number = week.number.trim().replace(/^0+(?=\d)/, "");
+  return [`${number}${week.year}`, week.season].filter(Boolean).join(" ");
+}
+
+export function sameWeek(a: LiturgicalWeek, b: LiturgicalWeek) {
+  return weekCode(a) === weekCode(b);
+}
+
+/** The week as the server keeps it (a week number it would refuse is sent, for it to say so). */
+export function weekFields(week: LiturgicalWeek): LiturgicalWeekFields {
+  const number = week.number.trim();
+  return { weekNumber: number ? Number(number) : null, liturgicalYear: week.year || null, season: week.season || null };
+}
+
+export function weekFrom(saved: LiturgicalWeekFields | null): LiturgicalWeek {
+  if (!saved) return NO_WEEK;
+  return { number: saved.weekNumber ? String(saved.weekNumber) : "", year: saved.liturgicalYear ?? "", season: saved.season ?? "" };
+}
+
+/** The usual file name of a deck: the day and the week ("Thứ Năm 1B MV"), or the day alone. */
+export function usualFileName(type: PresentationType, week: LiturgicalWeek): string {
+  return `${DAY_NAMES[type]} ${weekCode(week)}`.trim();
+}
+
+/**
+ * The text on the first slide (cover lines of the templates on the server): the Thursday title
+ * with the week filled in, "…" for a part not given. The Sunday deck's first slide has none.
+ */
+export function coverLines(type: PresentationType, week: LiturgicalWeek): string[] {
+  if (type !== "THU_NAM") return [];
+  const number = weekNumber(week);
+  return [
+    `THỨ NĂM TUẦN ${number ? roman(number) : MISSING}`,
+    week.season ? SEASONS[week.season].toUpperCase() : `MÙA ${MISSING}`,
+    `NĂM ${week.year || MISSING}`,
+  ];
+}
 
 /** The form saves a draft on its own after this long without anything typed, clicked or scrolled. */
 export const IDLE_SAVE_MS = 3 * 60 * 1000;
@@ -137,19 +219,36 @@ export function fieldOrder(values: WeeklyValues): string[] {
     if (isSongSection(row)) return values.songs[row].map((_, index) => songField(row, index));
     return row === "dapCa" ? ["dapCaTitle", "dapCaText"] : ["alleluiaText"];
   });
-  return [...rows, "presentationType", "fileName", "coverImageId"];
+  return [...rows, "presentationType", "weekNumber", "liturgicalYear", "season", "fileName", "coverImageId"];
 }
 
-/** The deck one click makes: which day, the file name (without ".pptx") and the first slide's picture. */
-export type DeckSettings = { type: PresentationType; fileName: string; coverImageId: number | null };
+/**
+ * The deck one click makes: which day, the week of the liturgical year, the file name (without
+ * ".pptx"; the usual one follows the day and the week) and the first slide's picture.
+ */
+export type DeckSettings = { type: PresentationType; week: LiturgicalWeek; fileName: string; coverImageId: number | null };
 
 export function fileStem(name: string) {
   return name.replace(/\.pptx$/i, "");
 }
 
-/** The settings a file was made with (to make it again). */
-export function settingsOf(file: Generation): DeckSettings {
-  return { type: file.presentationType, fileName: fileStem(file.fileName), coverImageId: file.coverImageId };
+/** The name the admin typed, or "" for the usual name (empty, or as made from the day and the week). */
+export function typedName(settings: Pick<DeckSettings, "type" | "week" | "fileName">) {
+  const name = settings.fileName.trim();
+  return !name || name === usualFileName(settings.type, settings.week) || OLD_DAY_NAMES.includes(name) ? "" : name;
+}
+
+/** Settings with the name shown in the form: the one typed, or the usual one. */
+function named(settings: DeckSettings): DeckSettings {
+  return typedName(settings) ? settings : { ...settings, fileName: usualFileName(settings.type, settings.week) };
+}
+
+/**
+ * The settings a file was made with, to make it again; the week is not kept with a file, so the
+ * one of the form is used (its name is kept as it was, as a name of its own if the week changed).
+ */
+export function settingsOf(file: Generation, week: LiturgicalWeek = NO_WEEK): DeckSettings {
+  return named({ type: file.presentationType, week, fileName: fileStem(file.fileName), coverImageId: file.coverImageId });
 }
 
 /**
@@ -158,27 +257,29 @@ export function settingsOf(file: Generation): DeckSettings {
  */
 export function deckSettingsFrom(presentation: WeeklyPresentation | null): DeckSettings {
   const type = presentation?.presentationType;
+  const week = weekFrom(presentation);
   if (presentation && type) {
-    return { type, fileName: presentation.fileName ?? DEFAULT_FILE_NAMES[type], coverImageId: presentation.coverImageId };
+    return named({ type, week, fileName: presentation.fileName ?? "", coverImageId: presentation.coverImageId });
   }
   const last = presentation?.generations[0];
-  return last ? settingsOf(last) : { type: "THU_NAM", fileName: DEFAULT_FILE_NAMES.THU_NAM, coverImageId: null };
+  return last ? settingsOf(last, week) : named({ type: "THU_NAM", week, fileName: "", coverImageId: null });
 }
 
-/** The name the admin typed, or "" for a usual name (it follows the day chosen). */
-function typedName(settings: DeckSettings) {
-  const name = settings.fileName.trim();
-  return (Object.values(DEFAULT_FILE_NAMES) as string[]).includes(name) ? "" : name;
+/** Another day or week chosen: the file name follows them, unless the admin typed a name of their own. */
+export function withDeck(settings: DeckSettings, change: { type?: PresentationType; week?: Partial<LiturgicalWeek> }): DeckSettings {
+  const next = { ...settings, type: change.type ?? settings.type, week: { ...settings.week, ...change.week } };
+  return typedName(settings) ? next : { ...next, fileName: usualFileName(next.type, next.week) };
 }
 
-/** Another day chosen: the file name follows it, unless the admin typed a name of their own. */
 export function withType(settings: DeckSettings, type: PresentationType): DeckSettings {
-  return { ...settings, type, fileName: typedName(settings) ? settings.fileName : DEFAULT_FILE_NAMES[type] };
+  return withDeck(settings, { type });
 }
 
-/** Settings the admin changed but has not used yet: a picture chosen, a name typed. */
+/** Settings the admin changed but has not used yet: the week, a picture chosen, a name typed. */
 export function settingsChanged(settings: DeckSettings, saved: DeckSettings) {
-  return settings.coverImageId !== saved.coverImageId || typedName(settings) !== typedName(saved);
+  return (
+    settings.coverImageId !== saved.coverImageId || !sameWeek(settings.week, saved.week) || typedName(settings) !== typedName(saved)
+  );
 }
 
 /**
@@ -196,10 +297,10 @@ export function isDraft(presentation: Pick<WeeklyPresentation, "generations">) {
   return !presentation.generations.some((file) => file.current && file.status === "succeeded");
 }
 
-/** The file name typed for a draft, shown in the list; null for the usual name of a day. */
-export function draftName(draft: Pick<PresentationDraft, "fileName">) {
-  const name = draft.fileName?.trim() ?? "";
-  return name && !(Object.values(DEFAULT_FILE_NAMES) as string[]).includes(name) ? name : null;
+/** The file name of a draft, shown in the list: the one typed, or the usual one once the week is given. */
+export function draftName(draft: Pick<PresentationDraft, "presentationType" | "fileName" | keyof LiturgicalWeekFields>) {
+  const settings = { type: draft.presentationType ?? "THU_NAM", week: weekFrom(draft), fileName: draft.fileName ?? "" };
+  return typedName(settings) || (weekCode(settings.week) ? usualFileName(settings.type, settings.week) : null);
 }
 
 /** The body of "Tạo PowerPoint", and of "Lưu nháp", which sends the same. */
@@ -208,7 +309,9 @@ export function generateInput(values: WeeklyValues, settings: DeckSettings, pres
     ...weeklyInput(values),
     presentationId,
     presentationType: settings.type,
-    fileName: settings.fileName.trim(),
+    ...weekFields(settings.week),
+    // Empty for the usual name: the server makes it from the day and the week.
+    fileName: typedName(settings),
     coverImageId: settings.coverImageId,
   };
 }

@@ -136,8 +136,8 @@ def test_one_click_makes_one_deck_from_the_week(app, admin, week_songs):
     (thu_nam,) = week["generations"]
     assert thu_nam["presentationType"] == "THU_NAM"
     assert thu_nam["status"] == "succeeded"
-    assert thu_nam["fileName"] == "THỨ 5.pptx"
-    assert thu_nam["templateVersion"] == "THU_NAM_v3"
+    assert thu_nam["fileName"] == "Thứ Năm.pptx"
+    assert thu_nam["templateVersion"] == "THU_NAM_v4"
     assert thu_nam["current"] is True
     assert thu_nam["coverImageId"] is None
 
@@ -152,21 +152,23 @@ def test_one_click_makes_one_deck_from_the_week(app, admin, week_songs):
     assert texts[5] == ""  # the separator picture
     assert texts[6] == "ĐÁP CA: TV 144 | Chúa nhân ái và từ bi,\nchậm bất bình và giàu ân sủng."
     assert texts[7] == "Alleluia! Alleluia! Lời tung hô Tin Mừng. Alleluia!"
-    assert prs.core_properties.title == "THỨ 5"
+    assert prs.core_properties.title == "Thứ Năm"
 
 
-def test_the_sunday_deck_differs_only_by_its_empty_first_slide(app, admin, week_songs):
+def test_the_sunday_deck_has_an_empty_first_slide_and_the_logo_before_alleluia(app, admin, week_songs):
     thu_nam = generate(admin, week_songs, "THU_NAM").json()
     week = generate(admin, week_songs, "CN", presentation_id=thu_nam["id"]).json()
     cn, first = week["generations"]
-    assert (cn["presentationType"], cn["fileName"], cn["templateVersion"]) == ("CN", "CN.pptx", "CN_v3")
-    assert cn["slideCount"] == first["slideCount"]
+    assert (cn["presentationType"], cn["fileName"], cn["templateVersion"]) == ("CN", "CN.pptx", "CN_v4")
+    assert cn["slideCount"] == first["slideCount"] + 1
     cn_deck, thu_nam_deck = deck(admin, week["id"], cn), deck(admin, week["id"], first)
     assert slide_texts(cn_deck)[0] == ""
     assert not cn_deck.slides[0].shapes
     assert not cn_deck.slides[0].has_notes_slide
     assert thu_nam_deck.slides[0].has_notes_slide
-    assert slide_texts(cn_deck)[1:] == slide_texts(thu_nam_deck)[1:]
+    thursday, sunday = slide_texts(thu_nam_deck), slide_texts(cn_deck)
+    assert thursday[6].startswith("ĐÁP CA") and thursday[7].startswith("Alleluia!")
+    assert sunday[1:] == [*thursday[1:7], "", *thursday[7:]]
 
 
 def test_the_file_name_can_be_changed(app, admin, week_songs):
@@ -183,7 +185,7 @@ def test_the_file_name_can_be_changed(app, admin, week_songs):
     assert deck(admin, week["id"], file).core_properties.title == "CN 21-12- Lễ Giáng Sinh"
 
     # Empty: the default name; a name Windows cannot use gets "_".
-    for name, expected in (("   ", "THỨ 5.pptx"), (".pptx", "THỨ 5.pptx"), ("con", "con_.pptx")):
+    for name, expected in (("   ", "Thứ Năm.pptx"), (".pptx", "Thứ Năm.pptx"), ("con", "con_.pptx")):
         week = generate(admin, week_songs, "THU_NAM", presentation_id=week["id"], fileName=name).json()
         assert week["generations"][0]["fileName"] == expected
     response = generate(admin, week_songs, "THU_NAM", fileName="x" * 101)
@@ -525,6 +527,9 @@ def test_an_incomplete_week_can_be_saved_as_a_draft(app, admin, week_songs, comm
                 "updatedByName": week["updatedByName"],
                 "presentationType": "CN",
                 "fileName": "CN Lễ Lá",
+                "weekNumber": None,
+                "liturgicalYear": None,
+                "season": None,
                 "songs": [song_title(app, week_songs["nhapLe"]), song_title(app, communion_songs[0])],
                 "hasFiles": False,
             }
@@ -794,4 +799,59 @@ def test_only_the_alleluia_verse_needs_to_be_typed(app, admin, week_songs):
     assert texts[7] == "Alleluia! Alleluia! Chúa phán: “Nếu ai yêu mến Thầy”. Alleluia!"
     # The week keeps what was typed.
     assert week["alleluiaText"] == "Chúa phán: “Nếu ai yêu mến Thầy”."
-    assert file["templateVersion"] == "THU_NAM_v3"
+    assert file["templateVersion"] == "THU_NAM_v4"
+
+
+# --- The week of the liturgical year: file name and Thursday title ------------------------------
+
+
+def test_the_week_makes_the_file_name_and_the_thursday_title(app, admin, week_songs):
+    week = generate(admin, week_songs, "THU_NAM", weekNumber="1", liturgicalYear="b", season="mv").json()
+    assert (week["weekNumber"], week["liturgicalYear"], week["season"]) == (1, "B", "MV")
+    (thursday,) = week["generations"]
+    assert thursday["fileName"] == "Thứ Năm 1B MV.pptx"
+    prs = deck(admin, week["id"], thursday)
+    assert slide_texts(prs)[0] == "THỨ NĂM TUẦN I\nMÙA VỌNG\nNĂM B"
+    # Nothing left to type: no reminder in the notes.
+    assert not prs.slides[0].has_notes_slide
+    assert prs.core_properties.title == "Thứ Năm 1B MV"
+
+    # The same week for Sunday; the week is a deck setting, not a new revision.
+    sunday = generate(
+        admin, week_songs, "CN", presentation_id=week["id"], weekNumber=1, liturgicalYear="B", season="MV"
+    )
+    assert sunday.json()["generations"][0]["fileName"] == "CN 1B MV.pptx"
+    assert sunday.json()["revision"] == 1
+    history = admin.get("/api/presentations/history").json()["items"][0]["inputs"]
+    assert history["week"] == "1B MV"
+
+    # Some parts only: left out of the name, "…" on the slide, with the reminder.
+    partial = generate(admin, week_songs, "THU_NAM", presentation_id=week["id"], weekNumber=28, season="TN").json()
+    assert partial["revision"] == 1
+    assert (partial["weekNumber"], partial["liturgicalYear"], partial["season"]) == (28, None, "TN")
+    assert partial["generations"][0]["fileName"] == "Thứ Năm 28 TN.pptx"
+    prs = deck(admin, week["id"], partial["generations"][0])
+    assert slide_texts(prs)[0] == "THỨ NĂM TUẦN XXVIII\nMÙA THƯỜNG NIÊN\nNĂM …"
+    assert prs.slides[0].has_notes_slide
+
+    # A name typed is kept as it is.
+    named = generate(admin, week_songs, "CN", presentation_id=week["id"], weekNumber=4, fileName="CN Lễ Lá").json()
+    assert named["generations"][0]["fileName"] == "CN Lễ Lá.pptx"
+
+
+def test_the_week_is_checked_and_kept_by_a_draft(app, admin, week_songs):
+    for value in (0, 35, "x", 1.5):
+        response = generate(admin, week_songs, "THU_NAM", weekNumber=value)
+        assert error_of(response)["fieldErrors"] == {"weekNumber": "errors.weekNumber"}, value
+    response = generate(admin, week_songs, "THU_NAM", liturgicalYear="D", season="XX")
+    assert error_of(response)["fieldErrors"] == {
+        "liturgicalYear": "errors.invalidInput",
+        "season": "errors.invalidInput",
+    }
+
+    draft = save_draft(admin, {"weekNumber": 2, "liturgicalYear": "C", "season": "GS"}, "CN").json()
+    assert (draft["weekNumber"], draft["liturgicalYear"], draft["season"]) == (2, "C", "GS")
+    (listed,) = admin.get("/api/presentations/drafts").json()["items"]
+    assert (listed["weekNumber"], listed["liturgicalYear"], listed["season"]) == (2, "C", "GS")
+    cleared = save_draft(admin, {"weekNumber": "", "season": ""}, "CN", presentation_id=draft["id"]).json()
+    assert (cleared["weekNumber"], cleared["liturgicalYear"], cleared["season"]) == (None, None, None)

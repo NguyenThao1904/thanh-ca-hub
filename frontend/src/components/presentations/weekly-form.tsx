@@ -10,7 +10,7 @@ import { Badge } from "@/components/ui/badge";
 import { Button, buttonClasses } from "@/components/ui/button";
 import { Card, CardHeader } from "@/components/ui/card";
 import { ConfirmDialog } from "@/components/ui/dialog";
-import { Field, FieldError, FormAlert, Input, Textarea } from "@/components/ui/field";
+import { Field, FieldError, FormAlert, Input, Select, Textarea } from "@/components/ui/field";
 import { IconButton } from "@/components/ui/icon-button";
 import { useLeaveGuard } from "@/components/ui/leave-guard";
 import { formatBytes } from "@/lib/files";
@@ -19,8 +19,8 @@ import { useI18n } from "@/lib/i18n/client";
 import { localeTag, type MessageKey } from "@/lib/i18n/config";
 import {
   alleluiaParts,
+  coverLines,
   deckSettingsFrom,
-  DEFAULT_FILE_NAMES,
   emptyValues,
   fieldElementId,
   fieldOrder,
@@ -30,21 +30,27 @@ import {
   IDLE_SAVE_MS,
   isSongSection,
   latestFiles,
+  LITURGICAL_YEARS,
   MAX_FILE_NAME_LENGTH,
   MAX_SONGS,
   moveItem,
   normalized,
   PRESENTATION_TYPES,
   sameInput,
+  SEASON_CODES,
   settingsOf,
   songField,
   songSlot,
+  typedName,
   unsavedWork,
+  usualFileName,
   valuesFrom,
   WEEKLY_ROWS,
   warningText,
+  withDeck,
   withType,
   type DeckSettings,
+  type LiturgicalWeek,
   type SongSlot,
   type WeeklyRow,
   type WeeklyValues,
@@ -53,6 +59,9 @@ import { cn } from "@/lib/utils";
 import { CoverPicker } from "./cover-picker";
 import { SongOrder } from "./song-order";
 import { SongPicker } from "./song-picker";
+
+/** The field of each part of the week, as in the server's messages. */
+const WEEK_FIELDS: Record<keyof LiturgicalWeek, string> = { number: "weekNumber", year: "liturgicalYear", season: "season" };
 
 /** "form": the Tạo PowerPoint button; a number: the file being made again. */
 type Pending = "form" | number | null;
@@ -229,6 +238,12 @@ export function WeeklyForm({
   function setType(type: PresentationType) {
     setSettings((current) => withType(current, type));
     clearError("presentationType");
+    clearError("fileName");
+  }
+
+  function setWeek(week: Partial<LiturgicalWeek>) {
+    setSettings((current) => withDeck(current, { week }));
+    for (const part of Object.keys(week) as (keyof LiturgicalWeek)[]) clearError(WEEK_FIELDS[part]);
     clearError("fileName");
   }
 
@@ -568,6 +583,75 @@ export function WeeklyForm({
             </div>
             {errors.presentationType ? <FieldError>{t(errors.presentationType)}</FieldError> : null}
           </Row>
+          <Row heading={t("presentations.week")} headingId="weekly-week-label">
+            <div role="group" aria-labelledby="weekly-week-label" aria-describedby="weekly-week-hint" className="space-y-1.5">
+              <div className="flex flex-wrap items-end gap-3">
+                <div className="w-24 space-y-1">
+                  <label htmlFor={fieldElementId("weekNumber")} className="block text-sm font-medium text-stone-700">
+                    {t("presentations.weekNumber")}
+                  </label>
+                  <Input
+                    id={fieldElementId("weekNumber")}
+                    value={settings.week.number}
+                    onChange={(event) => setWeek({ number: event.target.value.replace(/\D/g, "") })}
+                    inputMode="numeric"
+                    maxLength={2}
+                    placeholder="1–34"
+                    disabled={busy}
+                    autoComplete="off"
+                    aria-invalid={errors.weekNumber ? true : undefined}
+                    className="font-medium"
+                  />
+                </div>
+                <div className="w-24 space-y-1">
+                  <label htmlFor={fieldElementId("liturgicalYear")} className="block text-sm font-medium text-stone-700">
+                    {t("presentations.weekYear")}
+                  </label>
+                  <Select
+                    id={fieldElementId("liturgicalYear")}
+                    value={settings.week.year}
+                    onChange={(event) => setWeek({ year: event.target.value as LiturgicalWeek["year"] })}
+                    disabled={busy}
+                    aria-invalid={errors.liturgicalYear ? true : undefined}
+                    className="font-medium"
+                  >
+                    <option value="">—</option>
+                    {LITURGICAL_YEARS.map((year) => (
+                      <option key={year} value={year}>
+                        {year}
+                      </option>
+                    ))}
+                  </Select>
+                </div>
+                <div className="w-full space-y-1 sm:w-64">
+                  <label htmlFor={fieldElementId("season")} className="block text-sm font-medium text-stone-700">
+                    {t("presentations.weekSeason")}
+                  </label>
+                  <Select
+                    id={fieldElementId("season")}
+                    value={settings.week.season}
+                    onChange={(event) => setWeek({ season: event.target.value as LiturgicalWeek["season"] })}
+                    disabled={busy}
+                    aria-invalid={errors.season ? true : undefined}
+                    className="font-medium"
+                  >
+                    <option value="">—</option>
+                    {SEASON_CODES.map((code) => (
+                      <option key={code} value={code}>
+                        {code} – {t(`presentations.seasonName.${code}`)}
+                      </option>
+                    ))}
+                  </Select>
+                </div>
+              </div>
+              <p id="weekly-week-hint" className="text-sm text-stone-600">
+                {t("presentations.weekHelp")}
+              </p>
+              {errors.weekNumber ? <FieldError>{t(errors.weekNumber)}</FieldError> : null}
+              {errors.liturgicalYear ? <FieldError>{t(errors.liturgicalYear)}</FieldError> : null}
+              {errors.season ? <FieldError>{t(errors.season)}</FieldError> : null}
+            </div>
+          </Row>
           <Row heading={t("presentations.fileName")} htmlFor={fieldElementId("fileName")}>
             <div className="space-y-1.5">
               <div className="flex sm:max-w-sm">
@@ -575,7 +659,7 @@ export function WeeklyForm({
                   id={fieldElementId("fileName")}
                   value={settings.fileName}
                   onChange={(event) => setFileName(event.target.value)}
-                  placeholder={DEFAULT_FILE_NAMES[settings.type]}
+                  placeholder={usualFileName(settings.type, settings.week)}
                   maxLength={MAX_FILE_NAME_LENGTH}
                   disabled={busy}
                   autoComplete="off"
@@ -592,7 +676,20 @@ export function WeeklyForm({
                 </span>
               </div>
               <p id="weekly-fileName-hint" className="text-sm text-stone-600">
-                {t("presentations.fileNameHelp", { name: DEFAULT_FILE_NAMES[settings.type] })}
+                {t("presentations.fileNameHelp", { name: usualFileName(settings.type, settings.week) })}
+                {typedName(settings) ? (
+                  <>
+                    {" "}
+                    <button
+                      type="button"
+                      className="font-medium text-brand-800 underline underline-offset-2 hover:text-brand-900 disabled:cursor-not-allowed disabled:opacity-60"
+                      onClick={() => setFileName(usualFileName(settings.type, settings.week))}
+                      disabled={busy}
+                    >
+                      {t("presentations.useUsualName")}
+                    </button>
+                  </>
+                ) : null}
               </p>
               {errors.fileName ? <FieldError id="weekly-fileName-error">{t(errors.fileName)}</FieldError> : null}
             </div>
@@ -600,7 +697,7 @@ export function WeeklyForm({
           <Row heading={t("presentations.cover")}>
             <CoverPicker
               id={fieldElementId("coverImageId")}
-              type={settings.type}
+              lines={coverLines(settings.type, settings.week)}
               imageId={settings.coverImageId}
               onChange={setCover}
               error={errors.coverImageId}
@@ -657,7 +754,7 @@ export function WeeklyForm({
                 file={file}
                 busy={acting}
                 retrying={pending === file.id}
-                onRetry={() => generate(settingsOf(file), file.id)}
+                onRetry={() => generate(settingsOf(file, settings.week), file.id)}
               />
             ))}
           </ul>

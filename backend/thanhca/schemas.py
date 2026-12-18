@@ -7,6 +7,7 @@ errors.pageRange, ...), so the web app can show the message next to the right fi
 from __future__ import annotations
 
 import re
+from collections.abc import Iterable
 from datetime import datetime
 from typing import Annotated, Any, Literal
 
@@ -15,6 +16,7 @@ from pydantic.alias_generators import to_camel
 from pydantic_core import PydanticCustomError
 
 from .models import MAX_BINDERS, MAX_HIEP_LE_SONGS, MAX_PAGE, MAX_SEQUENCE, MAX_SONG_NUMBER
+from .presentation.liturgy import LITURGICAL_YEARS, MAX_WEEK, SEASONS
 from .security import PASSWORD_MAX, PASSWORD_MIN
 from .text import clean_line, clean_lyrics, clean_text, fold, nfc
 
@@ -526,13 +528,32 @@ def _deck_name(value: Any) -> str | None:
     return f"{name}_" if name.upper() in _RESERVED_FILE_NAMES else name
 
 
+def _choice(options: Iterable[str]):
+    """One of a few codes, upper-case ("b" -> "B"); empty for none."""
+    allowed = set(options)
+
+    def validate(value: Any) -> str | None:
+        if value is None or (isinstance(value, str) and not value.strip()):
+            return None
+        if not isinstance(value, str) or value.strip().upper() not in allowed:
+            raise _error("errors.invalidInput")
+        return value.strip().upper()
+
+    return BeforeValidator(validate)
+
+
 class GenerateInput(WeeklyInput):
     """The week's input (flat, so each mistake is reported on its own field), plus the deck to build:
-    Thứ 5 or CN, its file name and the picture of its first slide."""
+    Thứ 5 or CN, the week of the liturgical year (for the usual file name and the Thursday title),
+    its file name and the picture of its first slide."""
 
     # Empty for a new week; the id of a saved week to update it and generate again.
     presentation_id: int | None = None
     presentation_type: PresentationTypeName
+    week_number: Annotated[int | None, _whole_number(1, MAX_WEEK, "errors.weekNumber", optional=True)] = None
+    liturgical_year: Annotated[str | None, _choice(LITURGICAL_YEARS)] = None
+    season: Annotated[str | None, _choice(SEASONS)] = None
+    # Empty for the usual name: the day and the week ("Thứ Năm 1B MV").
     file_name: Annotated[str | None, BeforeValidator(_deck_name)] = None
     cover_image_id: Annotated[int | None, _optional_id] = None
 
@@ -609,6 +630,10 @@ class WeeklyPresentationOut(ApiModel):
     presentation_type: PresentationTypeName | None
     file_name: str | None
     cover_image_id: int | None
+    # The week of the liturgical year: 1-34, "A"/"B"/"C", a season code ("MV"); each may be null.
+    week_number: int | None
+    liturgical_year: str | None
+    season: str | None
     # Newest first.
     generations: list[GenerationOut]
 
@@ -622,6 +647,10 @@ class PresentationDraft(ApiModel):
     updated_by_name: str | None
     presentation_type: PresentationTypeName | None
     file_name: str | None
+    # The week of the liturgical year, for the usual file name ("Thứ Năm 1B MV").
+    week_number: int | None
+    liturgical_year: str | None
+    season: str | None
     # The titles of the songs chosen so far, in the order of the Mass.
     songs: list[str]
     # Files were made from an earlier version of the input.

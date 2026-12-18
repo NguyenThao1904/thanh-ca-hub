@@ -9,7 +9,7 @@ binder 1, page 01.
 - Filter by category and binder; sort by location, number, title or date; export to Excel.
 - Scanned pages (full-screen, zoomable) and PDFs for every song.
 - Members can read; admins add, edit and delete songs, categories and users. Every change is recorded.
-- **Tạo PowerPoint**: the weekly Thursday or Sunday deck (THỨ 5.pptx, CN.pptx, or a name you type)
+- **Tạo PowerPoint**: the weekly Thursday or Sunday deck (named after the week, e.g. Thứ Năm 1B MV.pptx, CN 1B MV.pptx, or a name you type)
   built from the week's songs, Đáp ca and Alleluia, with an optional picture on the first slide. A week in
   progress is kept as a draft ("Lưu nháp", also saved on its own). Each song's lyrics are imported once from its old PowerPoint
   file and checked by an admin. Details: [docs/PRESENTATIONS.md](docs/PRESENTATIONS.md).

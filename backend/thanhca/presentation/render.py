@@ -29,8 +29,9 @@ from pptx.slide import Slide
 from pptx.util import Emu
 
 from .content import SongContent, WeeklyContent, framed_alleluia, label_prefix
-from .fit import Area, FittedText, best_size, fit_text, layout
+from .fit import Area, FittedText, best_size, fit_text, layout, sizes, wrap
 from .fit import TextStyle as FitStyle
+from .liturgy import LiturgicalWeek
 from .templates.base import (
     COVER,
     SECTION_HEADINGS,
@@ -247,6 +248,22 @@ def fit_style(style: TextStyle) -> FitStyle:
     return FitStyle(italic=style.italic, char_spacing=style.char_spacing)
 
 
+def cover_lines(template: PresentationTemplate, week: LiturgicalWeek) -> list[str]:
+    """The first slide's lines, filled from the week ("THỨ NĂM TUẦN I", "MÙA VỌNG", "NĂM B")."""
+    values = week.cover_values()
+    return [line.format_map(values) for line in template.cover.lines]
+
+
+def cover_size(template: PresentationTemplate, lines: list[str]) -> float:
+    """The largest size at which each line of the first slide stays on one line."""
+    style = template.cover.style
+    width = template.full_slide_box().area(template.insets).width
+    for size in sizes(style.size, style.minimum):
+        if all(len(wrap(line, size, fit_style(style), width)) <= 1 for line in lines):
+            return size
+    return style.minimum
+
+
 def song_heading(section: str, title: str) -> str:
     return f"{SECTION_HEADINGS[section]}: {title.upper()}"
 
@@ -321,22 +338,24 @@ class _Builder:
 
     # Fixed slides
 
-    def cover(self) -> None:
-        cover = self.template.cover
+    def cover(self, week: LiturgicalWeek) -> None:
+        template = self.template
+        cover = template.cover
         slide = self.new_slide()
         if self.cover_image is not None:
             _picture_background(slide, self.cover_image)
-        if cover.lines:
+        lines = cover_lines(template, week)
+        if lines:
             add_text_box(
                 slide,
-                self.template.full_slide_box(),
+                template.full_slide_box(),
                 "Trang bìa",
-                [[Run(line, cover.style.color)] for line in cover.lines],
+                [[Run(line, cover.style.color)] for line in lines],
                 cover.style,
-                cover.style.size,
-                self.template.insets,
+                cover_size(template, lines),
+                template.insets,
             )
-        if cover.note:
+        if cover.note and lines and not week.complete:
             slide.notes_slide.notes_text_frame.text = cover.note
 
     def separator(self) -> None:
@@ -434,7 +453,7 @@ class _Builder:
     def build(self, content: WeeklyContent, title: str) -> RenderResult:
         for item in self.template.structure:
             if item == COVER:
-                self.cover()
+                self.cover(content.week)
             elif item == SEPARATOR:
                 self.separator()
             elif item in SONG_SECTIONS:
